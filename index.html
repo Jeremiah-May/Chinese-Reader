@@ -40,6 +40,8 @@
   <symbol id="i-move" viewBox="0 0 24 24"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2.5h7a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/><path d="M10 13.5h5M13 11.5l2 2-2 2"/></symbol>
   <symbol id="i-bookmark" viewBox="0 0 24 24"><path d="M7 3.5h10v17l-5-4-5 4z"/></symbol>
   <symbol id="i-list" viewBox="0 0 24 24"><path d="M9 6.5h11M9 12h11M9 17.5h11"/><circle cx="4.5" cy="6.5" r=".6"/><circle cx="4.5" cy="12" r=".6"/><circle cx="4.5" cy="17.5" r=".6"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5.5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="18.5" cy="12" r="1"/></symbol>
+  <symbol id="i-edit" viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/></symbol>
   <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 16V5M7 9.5l5-5 5 5M5 20h14"/></symbol>
 </svg>
 
@@ -52,10 +54,10 @@
   <div class="bar-r">
     <button id="btn-pinyin" class="icon glyph" aria-label="Pinyin" aria-pressed="true" hidden lang="zh-Hans">拼</button>
     <button id="btn-select" class="icon glyph" aria-label="Select sentences to translate" aria-pressed="false" hidden lang="zh-Hans">译</button>
-    <button id="btn-vocab" class="icon" aria-label="Lookups"><svg><use href="#i-list"/></svg></button>
     <button id="btn-folder" class="icon" aria-label="New folder"><svg><use href="#i-folder-plus"/></svg></button>
     <button id="btn-new" class="icon" aria-label="New text"><svg><use href="#i-plus"/></svg></button>
     <button id="btn-save" class="icon" aria-label="Save" hidden><svg><use href="#i-check"/></svg></button>
+    <button id="btn-vocab" class="icon" aria-label="Lookups"><svg><use href="#i-list"/></svg></button>
     <button id="btn-settings" class="icon" aria-label="Settings"><svg><use href="#i-gear"/></svg></button>
   </div>
 </header>
@@ -116,11 +118,9 @@
     <span class="spacer"></span>
     <button id="s-underline" class="switch" role="switch" aria-checked="false" aria-label="Underline words"><span></span></button>
   </div>
-  <div class="row known-row">
-    <span id="known-count"></span>
-    <span class="spacer"></span>
-    <button id="btn-export" class="text-btn">Export</button>
-    <button id="btn-import" class="text-btn">Import</button>
+  <div class="row seg seg-words">
+    <button id="btn-export">Export</button>
+    <button id="btn-import">Import</button>
     <input id="import-file" type="file" accept=".json,application/json" hidden>
   </div>
 </div>

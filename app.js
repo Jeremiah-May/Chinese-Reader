@@ -217,7 +217,7 @@ function renderWord(surface) {
   const disp = formFor(e, surface, settings.script);
   const chars = Array.from(disp);
   const key = keyOf(e, surface);
-  const cls = 'w' + (e ? '' : ' x') + (e && known[key] ? ' known' : '');
+  const cls = 'w' + (e ? '' : ' x') + (e && known[key] ? ' known' : '') + (e && chars.length > 1 ? ' multi' : '');
   const attrs = ` class="${cls}" data-s="${esc(surface)}"` + (e ? ` data-k="${esc(key)}"` : '');
   if (!e) return `<span${attrs}>` + chars.map((c, i) => `<span class="c" data-c="${i}">${esc(c)}</span>`).join('') + '</span>';
   const syl = e.p.split(' ');
@@ -274,7 +274,7 @@ function show(v) {
   $('#btn-back').hidden = top;
   $('#wordmark').hidden = !top;
   $('#btn-folder').hidden = !top;
-  $('#btn-vocab').hidden = !top;
+  $('#btn-vocab').hidden = !(v === 'library' || v === 'reader');
   $('#btn-new').hidden = v !== 'library';
   $('#btn-save').hidden = v !== 'compose';
   $('#btn-pinyin').hidden = v !== 'reader';
@@ -289,13 +289,22 @@ function fmtDate(ts) {
   return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: d.getFullYear() === new Date().getFullYear() ? undefined : 'numeric' });
 }
 
+const ICON_X = '<svg><use href="#i-x"/></svg>';
+function disarm(except) {
+  document.querySelectorAll('#lib-list .del.armed').forEach((b) => {
+    if (b === except) return;
+    b.classList.remove('armed'); b.innerHTML = ICON_X;
+  });
+}
+// any click that isn't on the armed button cancels the pending delete
+document.addEventListener('click', (ev) => disarm(ev.target.closest && ev.target.closest('.del.armed')), true);
 function armButton(btn, onConfirm) {
   btn.addEventListener('click', (ev) => {
     ev.stopPropagation();
     if (!btn.classList.contains('armed')) {
-      document.querySelectorAll('#lib-list .del.armed').forEach((b) => b.classList.remove('armed'));
       btn.classList.add('armed');
-      setTimeout(() => btn.classList.remove('armed'), 3000);
+      btn.textContent = 'Delete';
+      setTimeout(() => disarm(), 4000);
       return;
     }
     onConfirm();
@@ -354,11 +363,9 @@ function renderLibrary() {
     open.append(title, meta);
     open.addEventListener('click', () => openText(t.id));
     li.append(open);
-    if (folders.length) {
-      const mv = iconBtn('mv', 'i-move', 'Move to folder');
-      mv.addEventListener('click', (ev) => { ev.stopPropagation(); openMover(t); });
-      li.append(mv);
-    }
+    const mv = iconBtn('mv', 'i-more', 'Edit or move');
+    mv.addEventListener('click', (ev) => { ev.stopPropagation(); openMover(t); });
+    li.append(mv);
     const del = iconBtn('del', 'i-x', 'Delete');
     armButton(del, () => { texts = texts.filter((x) => x.id !== t.id); saveTexts(); renderLibrary(); });
     li.append(del);
@@ -392,6 +399,13 @@ function newFolder() {
 function openMover(t) {
   const box = $('#mover');
   box.innerHTML = '';
+  const ed = document.createElement('button');
+  ed.innerHTML = '<svg><use href="#i-edit"/></svg>';
+  ed.append('Edit');
+  ed.addEventListener('click', () => { closeMover(); editText(t); });
+  box.append(ed);
+  if (!folders.length) { box.hidden = false; $('#scrim').hidden = false; return; }
+  box.append(document.createElement('hr'));
   const opts = [{ id: null, name: 'No folder' }, ...[...folders].sort((a, b) => a.name.localeCompare(b.name, 'zh'))];
   for (const f of opts) {
     const b = document.createElement('button');
@@ -438,7 +452,17 @@ function toggleBookmark(p) {
   if (current.bm != null) p.classList.add('marked');
 }
 
+let editingId = null;
+function editText(t) {
+  editingId = t.id;
+  $('#c-title').value = t.title;
+  $('#c-body').value = t.body;
+  show('compose');
+  growCompose();
+}
+
 function newText() {
+  editingId = null;
   $('#c-title').value = '';
   $('#c-body').value = '';
   show('compose');
@@ -459,6 +483,17 @@ function saveCompose() {
   if (!body) { show('library'); return; }
   let title = $('#c-title').value.trim();
   if (!title) title = Array.from(body.split('\n')[0].trim()).slice(0, 24).join('');
+  const old = editingId && texts.find((x) => x.id === editingId);
+  editingId = null;
+  if (old) {
+    if (old.body !== body) {
+      const paras = body.split(/\n+/).filter((l) => l.trim()).length;
+      if (old.bm != null && old.bm >= paras) old.bm = null;
+    }
+    old.title = title; old.body = body;
+    saveTexts(); renderLibrary(); openText(old.id);
+    return;
+  }
   const t = { id: Date.now().toString(36), title, body, created: Date.now(), pos: 0, folder: folderId };
   texts.push(t); saveTexts();
   renderLibrary();
@@ -734,10 +769,7 @@ function applySettings() {
   $('#s-leading').value = settings.leading;
 }
 
-function updateKnownCount() {
-  const n = Object.keys(known).length;
-  $('#known-count').innerHTML = '<svg><use href="#i-check"/></svg>' + n.toLocaleString();
-}
+function updateKnownCount() {}
 
 function toggleSettings(force) {
   const open = force != null ? force : $('#settings').hidden;
@@ -838,12 +870,24 @@ function renderVocab() {
     list.append(li);
   }
 }
-$('#btn-vocab').addEventListener('click', () => { if (!dict.ready) return; show('vocab'); renderVocab(); });
+let vocabReturn = null;   // scroll position of the reader when Lookups was opened from it
+$('#btn-vocab').addEventListener('click', () => {
+  if (!dict.ready) return;
+  vocabReturn = view === 'reader' && current ? scrollY : null;
+  if (vocabReturn == null) current = null;
+  show('vocab'); renderVocab();
+});
 document.querySelectorAll('#vocab-sort button').forEach((b) => b.addEventListener('click', () => { vocabSort = b.dataset.sort; renderVocab(); }));
 
 /* ================= bar ================= */
 $('#btn-back').addEventListener('click', () => {
   if (view === 'compose' && $('#c-body').value.trim()) { saveCompose(); return; }
+  if (view === 'compose') editingId = null;
+  if (view === 'vocab' && vocabReturn != null && current) {
+    const y = vocabReturn; vocabReturn = null;
+    show('reader'); renderText(); window.scrollTo(0, y);
+    return;
+  }
   if (view === 'library') folderId = null;
   else if (view === 'vocab') folderId = null;
   else if (current) folderId = folderOf(current);
