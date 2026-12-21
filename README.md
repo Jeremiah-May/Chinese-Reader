@@ -1,0 +1,24 @@
+# Chinese Reader
+
+An offline reader for Chinese learners. Paste a text, tap any word for its dictionary entry, toggle pinyin, and build a list of known words whose pinyin hides itself.
+
+It's a static web app with no build step and no server code. Open it once from its web address in Safari, then use Share › Add to Home Screen (iPhone/iPad) or File › Add to Dock (Mac). After that it runs fully offline.
+
+## Using it
+
+- **Tap a word** to look it up. Tap the same word again to step down to the smaller words inside it.
+- **Long-press a word**, or tap ✓ in its entry, to mark it known. Its pinyin hides even when pinyin is on.
+- Looking up a known word brings its pinyin back. After lookups on three separate readings, it drops off the known list.
+- **拼** toggles pinyin. **译** switches to selection mode: tap a sentence to select it (tap again for the whole paragraph), then choose Translate from the system menu.
+- Settings (gear): light/dark, text size, line spacing, 简/繁, and export/import of known words.
+
+Texts and known words are stored on the device only.
+
+## Updating
+
+Bump `VERSION` in `sw.js` whenever any file changes, or installed copies will keep serving the old cache.
+
+## Credits
+
+- Dictionary: [CC-CEDICT](https://cc-cedict.org/wiki/), licensed CC BY-SA 4.0, via the [cedict-json](https://github.com/matt-tingen/cedict-json) package (Dec. 2025 data). See `data/CEDICT-LICENSE.txt`.
+- Fonts: Source Serif 4 and Source Sans 3 by Adobe, SIL Open Font License 1.1.

@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Reader">
+<meta name="theme-color" content="#f6f1e8">
+<title>Reader</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="preload" href="fonts/source-serif-4-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="fonts/source-sans-3-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+<script>
+  try {
+    var s = JSON.parse(localStorage.getItem('zr.settings') || '{}');
+    if (s.theme === 'dark') document.documentElement.dataset.theme = 'dark';
+  } catch (e) {}
+</script>
+</head>
+<body>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/></symbol>
+  <symbol id="i-lines-tight" viewBox="0 0 24 24"><path d="M4 8h16M4 12h16M4 16h16"/></symbol>
+  <symbol id="i-lines-loose" viewBox="0 0 24 24"><path d="M4 5h16M4 12h16M4 19h16"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 4v11M7 10.5l5 5 5-5M5 20h14"/></symbol>
+  <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 16V5M7 9.5l5-5 5 5M5 20h14"/></symbol>
+</svg>
+
+<header id="bar">
+  <div class="bar-l">
+    <button id="btn-back" class="icon" aria-label="Back" hidden><svg><use href="#i-back"/></svg></button>
+    <span id="wordmark" lang="zh-Hans">阅读</span>
+  </div>
+  <div id="bar-title"></div>
+  <div class="bar-r">
+    <button id="btn-pinyin" class="icon glyph" aria-label="Pinyin" aria-pressed="true" hidden lang="zh-Hans">拼</button>
+    <button id="btn-select" class="icon glyph" aria-label="Select sentences to translate" aria-pressed="false" hidden lang="zh-Hans">译</button>
+    <button id="btn-new" class="icon" aria-label="New text"><svg><use href="#i-plus"/></svg></button>
+    <button id="btn-save" class="icon" aria-label="Save" hidden><svg><use href="#i-check"/></svg></button>
+    <button id="btn-settings" class="icon" aria-label="Settings"><svg><use href="#i-gear"/></svg></button>
+  </div>
+</header>
+
+<main>
+  <section id="v-library" class="view">
+    <ul id="lib-list"></ul>
+    <button id="lib-empty" hidden><svg><use href="#i-plus"/></svg></button>
+  </section>
+
+  <section id="v-compose" class="view" hidden>
+    <input id="c-title" type="text" placeholder="Title" autocomplete="off">
+    <textarea id="c-body" placeholder="粘贴中文" lang="zh"></textarea>
+  </section>
+
+  <section id="v-reader" class="view" hidden>
+    <article id="text"></article>
+  </section>
+</main>
+
+<div id="sheet" hidden>
+  <div id="sheet-inner">
+    <button id="sheet-known" class="known-btn" aria-label="Known"><svg><use href="#i-check"/></svg></button>
+    <div id="sheet-body"></div>
+    <div id="sheet-levels"></div>
+  </div>
+</div>
+
+<div id="settings" hidden>
+  <div class="row seg" role="group" aria-label="Theme">
+    <button data-theme="light" aria-label="Light"><svg><use href="#i-sun"/></svg></button>
+    <button data-theme="dark" aria-label="Dark"><svg><use href="#i-moon"/></svg></button>
+  </div>
+  <div class="row slider">
+    <span class="a-small" aria-hidden="true">A</span>
+    <input id="s-size" type="range" min="16" max="40" step="1" aria-label="Text size">
+    <span class="a-big" aria-hidden="true">A</span>
+  </div>
+  <div class="row slider">
+    <svg aria-hidden="true"><use href="#i-lines-tight"/></svg>
+    <input id="s-leading" type="range" min="1.6" max="3.2" step="0.05" aria-label="Line spacing">
+    <svg aria-hidden="true"><use href="#i-lines-loose"/></svg>
+  </div>
+  <div class="row seg" role="group" aria-label="Characters" lang="zh">
+    <button data-script="s" lang="zh-Hans" aria-label="Simplified">简</button>
+    <button data-script="t" lang="zh-Hant" aria-label="Traditional">繁</button>
+  </div>
+  <div class="row known-row">
+    <span id="known-count"></span>
+    <span class="spacer"></span>
+    <button id="btn-export" class="icon" aria-label="Export known words"><svg><use href="#i-up"/></svg></button>
+    <button id="btn-import" class="icon" aria-label="Import known words"><svg><use href="#i-down"/></svg></button>
+    <input id="import-file" type="file" accept=".json,application/json" hidden>
+  </div>
+</div>
+
+<div id="scrim" hidden></div>
+<div id="toast" hidden></div>
+<div id="loading"><span></span></div>
+
+<script src="app.js"></script>
+</body>
+</html>

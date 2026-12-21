@@ -1,0 +1,694 @@
+'use strict';
+
+/* ================= storage ================= */
+const store = {
+  get(k, d) {
+    try { const v = localStorage.getItem('zr.' + k); return v == null ? d : JSON.parse(v); }
+    catch (e) { return d; }
+  },
+  set(k, v) {
+    try { localStorage.setItem('zr.' + k, JSON.stringify(v)); }
+    catch (e) { toast('Storage is full'); }
+  },
+};
+
+const settings = Object.assign(
+  { theme: 'light', size: 22, leading: 2.2, script: 's', pinyin: true },
+  store.get('settings', {})
+);
+let texts = store.get('texts', []);          // [{id, title, body, created, pos}]
+let known = store.get('known', {});          // { simplifiedWord: { t: shakyTaps, at: timestamp } }
+
+const saveSettings = () => store.set('settings', settings);
+const saveTexts = () => store.set('texts', texts);
+const saveKnown = () => store.set('known', known);
+
+if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+
+/* ================= helpers ================= */
+const $ = (s) => document.querySelector(s);
+const esc = (s) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const HAN = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\u3007\u{20000}-\u{2fa1f}]/u;
+const isHan = (ch) => HAN.test(ch);
+
+let toastTimer;
+function toast(msg) {
+  const t = $('#toast');
+  t.textContent = msg; t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.hidden = true; }, 1600);
+}
+
+/* ================= pinyin ================= */
+const TONES = { a: 'āáǎà', e: 'ēéěè', i: 'īíǐì', o: 'ōóǒò', u: 'ūúǔù', 'ü': 'ǖǘǚǜ' };
+function syllable(s) {
+  const m = /^([A-Za-zü:]+)([1-5])$/.exec(s);
+  if (!m) return s.replace(/u:/g, 'ü').replace(/U:/g, 'Ü');
+  let base = m[1].replace(/u:/g, 'ü').replace(/U:/g, 'Ü');
+  const tone = +m[2];
+  if (tone === 5) return base;
+  const low = base.toLowerCase();
+  let idx = -1;
+  if (low.includes('a')) idx = low.indexOf('a');
+  else if (low.includes('e')) idx = low.indexOf('e');
+  else if (low.includes('ou')) idx = low.indexOf('o');
+  else for (let i = low.length - 1; i >= 0; i--) if ('aeiouü'.includes(low[i])) { idx = i; break; }
+  if (idx < 0) return base;
+  const marked = TONES[low[idx]][tone - 1];
+  const out = base[idx] === low[idx] ? marked : marked.toUpperCase();
+  return base.slice(0, idx) + out + base.slice(idx + 1);
+}
+const pinyin = (p) => p.split(' ').map(syllable).join(' ');
+
+/* ================= dictionary ================= */
+const dict = { entries: [], index: new Map(), maxLen: 1, ready: false };
+
+async function loadDict() {
+  const res = await fetch('data/cedict.txt');
+  const txt = await res.text();
+  const lines = txt.split('\n');
+  const { entries, index } = dict;
+  let max = 1;
+  for (let i = 0; i < lines.length; i++) {
+    const parts = lines[i].split('\t');
+    if (parts.length < 4) continue;
+    const e = { s: parts[0], t: parts[1] || parts[0], p: parts[2], d: parts[3] };
+    const id = entries.push(e) - 1;
+    add(e.s, id);
+    if (e.t !== e.s) add(e.t, id);
+    const len = e.s.length; // code units are fine for a cap
+    if (len > max && len <= 16) max = len;
+  }
+  function add(k, id) {
+    const a = index.get(k);
+    if (a) a.push(id); else index.set(k, [id]);
+  }
+  dict.maxLen = max;
+  dict.ready = true;
+}
+
+const lookup = (w) => (dict.index.get(w) || []).map((i) => dict.entries[i]);
+
+// choose the most likely reading for running text
+const LOW_VALUE = /^(old variant of|variant of|archaic variant of|Japanese variant of|surname |see |used in |\(archaic\)|\(old\)|abbr\. for )/;
+// default readings for common polyphonic characters when they stand alone
+const PREFER = {
+  了: 'le5', 着: 'zhe5', 的: 'de5', 得: 'de5', 地: 'de5', 过: 'guo4', 下: 'xia4', 上: 'shang4', 么: 'me5',
+  个: 'ge4', 还: 'hai2', 都: 'dou1', 行: 'xing2', 只: 'zhi3', 为: 'wei4', 和: 'he2', 中: 'zhong1', 会: 'hui4',
+  要: 'yao4', 没: 'mei2', 看: 'kan4', 大: 'da4', 说: 'shuo1', 将: 'jiang1', 重: 'zhong4', 种: 'zhong3',
+  处: 'chu4', 差: 'cha4', 少: 'shao3', 好: 'hao3', 难: 'nan2', 当: 'dang1', 倒: 'dao4', 把: 'ba3', 给: 'gei3',
+  哪: 'na3', 那: 'na4', 呢: 'ne5', 吧: 'ba5', 啊: 'a5', 吗: 'ma5', 呀: 'ya5', 来: 'lai2', 起: 'qi3', 里: 'li3',
+  长: 'chang2', 便: 'bian4', 觉: 'jue2', 似: 'si4', 应: 'ying1', 教: 'jiao1', 背: 'bei4', 干: 'gan4', 几: 'ji3',
+  乐: 'le4', 发: 'fa1', 数: 'shu4', 相: 'xiang1', 空: 'kong1', 角: 'jiao3', 降: 'jiang4', 调: 'diao4', 散: 'san4',
+  更: 'geng4', 量: 'liang4', 参: 'can1', 系: 'xi4', 恶: 'e4', 冲: 'chong1', 正: 'zheng4', 分: 'fen1', 传: 'chuan2',
+  藏: 'cang2', 弹: 'tan2', 担: 'dan1', 禁: 'jin4', 盛: 'sheng4', 省: 'sheng3', 朝: 'chao2', 咱: 'zan2', 哈: 'ha1',
+  们: 'men5', 子: 'zi3', 头: 'tou2',
+  這: 'zhe4', 還: 'hai2', 過: 'guo4', 會: 'hui4', 為: 'wei4', 說: 'shuo1', 種: 'zhong3', 處: 'chu4',
+  給: 'gei3', 來: 'lai2', 裡: 'li3', 長: 'chang2', 覺: 'jue2', 應: 'ying1', 幾: 'ji3', 樂: 'le4', 發: 'fa1',
+  數: 'shu4', 調: 'diao4', 參: 'can1', 衝: 'chong1', 傳: 'chuan2', 彈: 'tan2', 擔: 'dan1', 個: 'ge4', 們: 'men5',
+  頭: 'tou2', 麼: 'me5', 嗎: 'ma5', 著: 'zhe5', 甚: 'shen4', 乾: 'gan1', 噠: 'da5', 沒: 'mei2', 難: 'nan2', 當: 'dang1', 將: 'jiang1', 從: 'cong2',
+};
+function entryScore(e, surface) {
+  const pref = PREFER[surface];
+  if (pref && e.p.toLowerCase() === pref) return 100;
+  const defs = e.d.split('/');
+  let sc = 0;
+  if (/^[a-zü]/.test(e.p)) sc += 6;           // proper nouns start with a capital
+  const weak = defs.filter((d) => LOW_VALUE.test(d)).length;
+  sc -= weak === defs.length ? 5 : weak;
+  sc += Math.min(defs.length - weak, 6) * 0.5;
+  if (surface && e.s === surface) sc += 0.25;
+  if (/ (?:xx|r)5$/.test(e.p)) sc -= 1;
+  return sc;
+}
+function pick(surface) {
+  const list = lookup(surface);
+  if (!list.length) return null;
+  let best = list[0], bs = -Infinity;
+  for (const e of list) {
+    const sc = entryScore(e, surface);
+    if (sc > bs) { bs = sc; best = e; }
+  }
+  return best;
+}
+
+/* ================= segmentation ================= */
+// Dynamic programming: fewest words, then fewest single characters (so 研究生命 → 研究 生命).
+function segmentHan(chars) {
+  const n = chars.length;
+  const best = new Array(n + 1);
+  best[n] = { c: 0, q: 0, len: 0 };
+  const cap = dict.maxLen;
+  for (let i = n - 1; i >= 0; i--) {
+    let b = null, s = '';
+    for (let L = 1; L <= cap && i + L <= n; L++) {
+      s += chars[i + L - 1];
+      if (L > 1 && !dict.index.has(s)) continue;
+      const nx = best[i + L];
+      const c = nx.c + 1, q = nx.q + (L === 1 ? 1 : 0);
+      if (!b || c < b.c || (c === b.c && q < b.q)) b = { c, q, len: L };
+    }
+    best[i] = b;
+  }
+  const out = [];
+  for (let i = 0; i < n; i += best[i].len) out.push(chars.slice(i, i + best[i].len).join(''));
+  return out;
+}
+
+const SENT_END = /[。！？!?；;…]/;
+const CLOSERS = /[”’」』）)》〉"'】]/;
+
+// Returns paragraphs → sentences → tokens ({w: surface} or {p: plain text})
+function parse(body) {
+  const paras = body.replace(/\r\n?/g, '\n').split(/\n+/).map((l) => l.trim()).filter(Boolean);
+  return paras.map((para) => {
+    const chars = Array.from(para);
+    const tokens = [];
+    let i = 0;
+    while (i < chars.length) {
+      if (isHan(chars[i])) {
+        let j = i; while (j < chars.length && isHan(chars[j])) j++;
+        for (const w of segmentHan(chars.slice(i, j))) tokens.push({ w });
+        i = j;
+      } else {
+        let j = i;
+        if (/[A-Za-z0-9]/.test(chars[i])) { while (j < chars.length && /[A-Za-z0-9'.-]/.test(chars[j])) j++; }
+        else j = i + 1;
+        tokens.push({ p: chars.slice(i, j).join('') });
+        i = j;
+      }
+    }
+    // group into sentences
+    const sents = [[]];
+    for (let k = 0; k < tokens.length; k++) {
+      const t = tokens[k];
+      sents[sents.length - 1].push(t);
+      if (t.p && SENT_END.test(t.p)) {
+        while (k + 1 < tokens.length && tokens[k + 1].p && (SENT_END.test(tokens[k + 1].p) || CLOSERS.test(tokens[k + 1].p))) {
+          sents[sents.length - 1].push(tokens[++k]);
+        }
+        if (k + 1 < tokens.length) sents.push([]);
+      }
+    }
+    return sents;
+  });
+}
+
+/* ================= script conversion ================= */
+function formFor(entry, surface, script) {
+  if (!entry) return surface;
+  if (script === 't') return surface === entry.t ? surface : (entry.t.length === surface.length ? entry.t : surface);
+  return surface === entry.s ? surface : (entry.s.length === surface.length ? entry.s : surface);
+}
+const keyOf = (entry, surface) => (entry ? entry.s : surface);
+
+/* ================= reader rendering ================= */
+const textEl = $('#text');
+let current = null;     // the open text record
+let sessionTapped = new Set();
+
+function renderWord(surface) {
+  const e = pick(surface);
+  const disp = formFor(e, surface, settings.script);
+  const chars = Array.from(disp);
+  const key = keyOf(e, surface);
+  const cls = 'w' + (e ? '' : ' x') + (e && known[key] ? ' known' : '');
+  const attrs = ` class="${cls}" data-s="${esc(surface)}"` + (e ? ` data-k="${esc(key)}"` : '');
+  if (!e) return `<span${attrs}>` + chars.map((c, i) => `<span class="c" data-c="${i}">${esc(c)}</span>`).join('') + '</span>';
+  const syl = e.p.split(' ');
+  if (syl.length === chars.length) {
+    return `<span${attrs}>` + chars.map((c, i) =>
+      `<ruby><span class="c" data-c="${i}">${esc(c)}</span><rt>${esc(syllable(syl[i]))}</rt></ruby>`).join('') + '</span>';
+  }
+  return `<span${attrs}><ruby>` + chars.map((c, i) => `<span class="c" data-c="${i}">${esc(c)}</span>`).join('') +
+    `<rt>${esc(pinyin(e.p))}</rt></ruby></span>`;
+}
+
+function renderText() {
+  if (!current) return;
+  if (!dict.ready) { textEl.innerHTML = ''; return; }
+  const paras = parse(current.body);
+  const html = paras.map((sents, pi) => '<p data-p="' + pi + '">' + sents.map((toks) =>
+    '<span class="s">' + toks.map((t) => (t.w ? renderWord(t.w) : esc(t.p))).join('') + '</span>'
+  ).join('') + '</p>').join('');
+  textEl.innerHTML = html;
+  textEl.lang = settings.script === 't' ? 'zh-Hant' : 'zh-Hans';
+  applyPinyin();
+}
+
+function applyPinyin() {
+  textEl.classList.toggle('nopy', !settings.pinyin);
+  $('#btn-pinyin').setAttribute('aria-pressed', String(settings.pinyin));
+}
+
+function refreshKnown(key) {
+  const sel = `.w[data-k="${CSS.escape(key)}"]`;
+  textEl.querySelectorAll(sel).forEach((el) => {
+    el.classList.toggle('known', !!known[key]);
+    if (!known[key]) el.classList.remove('reveal');
+  });
+  updateKnownCount();
+}
+
+/* ================= views ================= */
+const views = { library: $('#v-library'), compose: $('#v-compose'), reader: $('#v-reader') };
+let view = 'library';
+
+function show(v) {
+  view = v;
+  for (const k in views) views[k].hidden = k !== v;
+  closeSheet();
+  setSelectMode(false);
+  $('#btn-back').hidden = v === 'library';
+  $('#wordmark').hidden = v !== 'library';
+  $('#btn-new').hidden = v !== 'library';
+  $('#btn-save').hidden = v !== 'compose';
+  $('#btn-pinyin').hidden = v !== 'reader';
+  $('#btn-select').hidden = v !== 'reader';
+  $('#bar-title').textContent = v === 'reader' && current ? current.title : '';
+  window.scrollTo(0, 0);
+}
+
+function fmtDate(ts) {
+  const d = new Date(ts);
+  return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: d.getFullYear() === new Date().getFullYear() ? undefined : 'numeric' });
+}
+
+function renderLibrary() {
+  const list = $('#lib-list');
+  list.innerHTML = '';
+  $('#lib-empty').hidden = texts.length > 0;
+  for (const t of [...texts].sort((a, b) => (b.opened || b.created) - (a.opened || a.created))) {
+    const li = document.createElement('li');
+    const open = document.createElement('button');
+    open.className = 'open';
+    const title = document.createElement('span'); title.className = 't'; title.lang = 'zh'; title.textContent = t.title;
+    const meta = document.createElement('span'); meta.className = 'm';
+    const pct = Math.round((t.pos || 0) * 100);
+    meta.textContent = fmtDate(t.created) + ' · ' + Array.from(t.body.replace(/\s/g, '')).length.toLocaleString() + ' 字' + (pct > 2 ? ' · ' + pct + '%' : '');
+    open.append(title, meta);
+    open.addEventListener('click', () => openText(t.id));
+    const del = document.createElement('button');
+    del.className = 'del'; del.setAttribute('aria-label', 'Delete');
+    del.innerHTML = '<svg><use href="#i-x"/></svg>';
+    del.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      if (!del.classList.contains('armed')) {
+        document.querySelectorAll('#lib-list .del.armed').forEach((b) => b.classList.remove('armed'));
+        del.classList.add('armed');
+        setTimeout(() => del.classList.remove('armed'), 3000);
+        return;
+      }
+      texts = texts.filter((x) => x.id !== t.id);
+      saveTexts(); renderLibrary();
+    });
+    li.append(open, del);
+    list.append(li);
+  }
+}
+
+function openText(id) {
+  current = texts.find((t) => t.id === id);
+  if (!current) return;
+  current.opened = Date.now(); saveTexts();
+  sessionTapped = new Set();
+  show('reader');
+  renderText();
+  requestAnimationFrame(() => {
+    const max = document.documentElement.scrollHeight - innerHeight;
+    window.scrollTo(0, (current.pos || 0) * max);
+  });
+}
+
+function newText() {
+  $('#c-title').value = '';
+  $('#c-body').value = '';
+  show('compose');
+  setTimeout(() => $('#c-body').focus(), 50);
+}
+
+function saveCompose() {
+  const body = $('#c-body').value.trim();
+  if (!body) { show('library'); return; }
+  let title = $('#c-title').value.trim();
+  if (!title) title = Array.from(body.split('\n')[0].trim()).slice(0, 24).join('');
+  const t = { id: Date.now().toString(36), title, body, created: Date.now(), pos: 0 };
+  texts.push(t); saveTexts();
+  renderLibrary();
+  openText(t.id);
+}
+
+/* ================= sheet / lookup ================= */
+const sheet = $('#sheet');
+let tap = null; // { el, surface, idx, levels:[{start,len,s}], li }
+
+function levelsFor(surface, idx) {
+  const chars = Array.from(surface);
+  const out = [{ start: 0, len: chars.length, s: surface }];
+  const seen = new Set([surface]);
+  const subs = [];
+  for (let a = 0; a < chars.length; a++) {
+    for (let b = a + 1; b <= chars.length; b++) {
+      if (b - a === chars.length) continue;
+      const s = chars.slice(a, b).join('');
+      if (b - a > 1 && !dict.index.has(s)) continue;
+      if (seen.has(s)) continue;
+      seen.add(s);
+      subs.push({ start: a, len: b - a, s, has: a <= idx && idx < b });
+    }
+  }
+  // sub-words containing the tapped character first (longest first), then the rest
+  subs.sort((x, y) => (y.has - x.has) || (y.len - x.len) || (x.start - y.start));
+  return out.concat(subs);
+}
+
+function openWord(el, idx) {
+  const surface = el.dataset.s;
+  if (tap && tap.el === el) {
+    // tapping the same word again steps down to smaller units containing the tapped char
+    const cands = tap.levels.map((l, i) => i).filter((i) => i > tap.li && tap.levels[i].start <= idx && idx < tap.levels[i].start + tap.levels[i].len);
+    tap.li = cands.length ? cands[0] : 0;
+  } else {
+    clearHighlight();
+    tap = { el, surface, idx, levels: levelsFor(surface, idx), li: 0 };
+    countTap(el);
+  }
+  renderSheet();
+}
+
+function countTap(el) {
+  const k = el.dataset.k;
+  if (!k || !known[k]) return;
+  // being forced to look up a "known" word brings its pinyin back
+  textEl.querySelectorAll(`.w[data-k="${CSS.escape(k)}"]`).forEach((x) => x.classList.add('reveal'));
+  if (sessionTapped.has(k)) return;
+  sessionTapped.add(k);
+  known[k].t = (known[k].t || 0) + 1;
+  if (known[k].t >= 3) { delete known[k]; refreshKnown(k); }
+  saveKnown();
+}
+
+function clearHighlight() {
+  textEl.querySelectorAll('.c.hl').forEach((c) => c.classList.remove('hl'));
+}
+
+function fmtDef(d, script) {
+  // "trad|simp[pin1 yin1]" or "word[pin1 yin1]" cross-references
+  let out = '';
+  let last = 0;
+  const re = /([^\s\[\]|,;:()]+)(?:\|([^\s\[\]|,;:()]+))?\[([A-Za-z0-9: ,·]+)\]/g;
+  let m;
+  while ((m = re.exec(d))) {
+    out += esc(d.slice(last, m.index));
+    const form = m[2] ? (script === 't' ? m[1] : m[2]) : m[1];
+    out += `<span class="ref" lang="${script === 't' ? 'zh-Hant' : 'zh-Hans'}">${esc(form)}</span> <span class="rp">${esc(pinyin(m[3]))}</span>`;
+    last = re.lastIndex;
+  }
+  out += esc(d.slice(last));
+  // bare simp|trad mentions like "CL:個|个"
+  return out.replace(/([\u3400-\u9fff]+)\|([\u3400-\u9fff]+)/g, (_, t, s) => (script === 't' ? t : s));
+}
+
+function renderSheet() {
+  const lv = tap.levels[tap.li];
+  clearHighlight();
+  tap.el.querySelectorAll('.c').forEach((c) => {
+    const i = +c.dataset.c;
+    if (i >= lv.start && i < lv.start + lv.len) c.classList.add('hl');
+  });
+
+  const script = settings.script;
+  const list = lookup(lv.s);
+  const best = pick(lv.s);
+  // most likely reading first, then the rest, deduplicated by reading + form
+  const ordered = best ? [best, ...list.filter((e) => e !== best)] : [];
+  const body = $('#sheet-body');
+  const zhLang = script === 't' ? 'zh-Hant' : 'zh-Hans';
+  if (!ordered.length) {
+    body.innerHTML = `<div class="entry"><div class="hw"><span class="zh" lang="${zhLang}">${esc(lv.s)}</span></div><div class="none">—</div></div>`;
+  } else {
+    body.innerHTML = ordered.slice(0, 8).map((e) => {
+      const head = script === 't' ? e.t : e.s;
+      const alt = script === 't' ? e.s : e.t;
+      const defs = e.d.split('/');
+      return `<div class="entry"><div class="hw"><span class="zh" lang="${zhLang}">${esc(head)}</span>` +
+        `<span class="py">${esc(pinyin(e.p))}</span>` +
+        (alt !== head ? `<span class="alt" lang="${script === 't' ? 'zh-Hans' : 'zh-Hant'}">${esc(alt)}</span>` : '') +
+        `</div><ol class="defs${defs.length === 1 ? ' one' : ''}">` + defs.map((d) => `<li>${fmtDef(d, script)}</li>`).join('') + '</ol></div>';
+    }).join('');
+  }
+
+  // step-down chips
+  const lvBox = $('#sheet-levels');
+  lvBox.innerHTML = '';
+  if (tap.levels.length > 1) {
+    tap.levels.forEach((l, i) => {
+      const b = document.createElement('button');
+      const e = pick(l.s);
+      b.lang = zhLang;
+      b.textContent = formFor(e, l.s, script);
+      if (i === tap.li) b.className = 'cur';
+      b.addEventListener('click', () => { tap.li = i; renderSheet(); });
+      lvBox.append(b);
+    });
+  }
+
+  updateKnownBtn();
+  sheet.hidden = false;
+  $('#sheet-inner').scrollTop = 0;
+  ensureVisible(tap.el);
+}
+
+function levelKey() {
+  const lv = tap.levels[tap.li];
+  const e = pick(lv.s);
+  return e ? keyOf(e, lv.s) : null;
+}
+
+function updateKnownBtn() {
+  const btn = $('#sheet-known');
+  const k = levelKey();
+  btn.disabled = !k;
+  btn.classList.toggle('on', !!(k && known[k]));
+  btn.classList.toggle('shaky', !!(k && known[k] && known[k].t));
+  btn.setAttribute('aria-pressed', String(!!(k && known[k])));
+}
+
+function toggleKnown(k) {
+  if (!k) return;
+  if (known[k]) delete known[k];
+  else known[k] = { t: 0, at: Date.now() };
+  saveKnown();
+  refreshKnown(k);
+}
+
+function ensureVisible(el) {
+  const r = el.getBoundingClientRect();
+  const sh = $('#sheet-inner').getBoundingClientRect();
+  const top = sh.top || innerHeight * 0.5;
+  if (r.bottom > top - 12) window.scrollBy({ top: r.bottom - top + innerHeight * 0.12, behavior: 'smooth' });
+}
+
+function closeSheet() {
+  sheet.hidden = true;
+  clearHighlight();
+  tap = null;
+}
+
+/* ================= text interaction ================= */
+let press = null;
+let suppressClick = false;
+
+textEl.addEventListener('pointerdown', (ev) => {
+  if (selectMode || ev.button > 0) return;
+  const w = ev.target.closest('.w[data-k]');
+  if (!w) return;
+  const x = ev.clientX, y = ev.clientY;
+  press = {
+    w, x, y,
+    timer: setTimeout(() => {
+      // long-press: toggle known for the whole word
+      suppressClick = true;
+      const k = w.dataset.k;
+      toggleKnown(k);
+      if (!known[k]) w.classList.add('reveal');
+      w.classList.remove('pulse'); void w.offsetWidth; w.classList.add('pulse');
+      if (tap && !sheet.hidden) updateKnownBtn();
+      press = null;
+    }, 480),
+  };
+});
+const cancelPress = () => { if (press) { clearTimeout(press.timer); press = null; } };
+textEl.addEventListener('pointermove', (ev) => {
+  if (press && Math.hypot(ev.clientX - press.x, ev.clientY - press.y) > 10) cancelPress();
+});
+textEl.addEventListener('pointerup', cancelPress);
+textEl.addEventListener('pointercancel', cancelPress);
+textEl.addEventListener('contextmenu', (ev) => { if (!selectMode) ev.preventDefault(); });
+
+textEl.addEventListener('click', (ev) => {
+  if (suppressClick) { suppressClick = false; return; }
+  if (selectMode) { selectAt(ev); return; }
+  const w = ev.target.closest('.w');
+  if (!w) { closeSheet(); return; }
+  const c = ev.target.closest('.c');
+  openWord(w, c ? +c.dataset.c : 0);
+});
+
+document.addEventListener('click', (ev) => {
+  if (sheet.hidden) return;
+  if (ev.target.closest('#sheet, #text, #bar, #settings')) return;
+  closeSheet();
+});
+
+/* ---------- select mode: tap a sentence to select it for the system Translate menu ---------- */
+let selectMode = false;
+let lastSel = null;
+function setSelectMode(on) {
+  selectMode = on;
+  document.body.classList.toggle('select', on);
+  $('#btn-select').setAttribute('aria-pressed', String(on));
+  if (on) closeSheet();
+  else { const s = getSelection(); if (s) s.removeAllRanges(); }
+  lastSel = null;
+}
+function selectAt(ev) {
+  const s = ev.target.closest('.s');
+  if (!s) return;
+  const sel = getSelection();
+  const target = lastSel === s ? s.parentElement : s;   // second tap → whole paragraph
+  const range = document.createRange();
+  range.selectNodeContents(target);
+  sel.removeAllRanges();
+  sel.addRange(range);
+  lastSel = lastSel === s ? null : s;
+}
+
+/* ================= settings ================= */
+function applySettings() {
+  const root = document.documentElement;
+  if (settings.theme === 'dark') root.dataset.theme = 'dark'; else delete root.dataset.theme;
+  document.querySelector('meta[name="theme-color"]').content = settings.theme === 'dark' ? '#2b2926' : '#f6f1e8';
+  root.style.setProperty('--size', settings.size + 'px');
+  root.style.setProperty('--leading', settings.leading);
+  document.querySelectorAll('#settings [data-theme]').forEach((b) => b.classList.toggle('on', b.dataset.theme === settings.theme));
+  document.querySelectorAll('#settings [data-script]').forEach((b) => b.classList.toggle('on', b.dataset.script === settings.script));
+  $('#s-size').value = settings.size;
+  $('#s-leading').value = settings.leading;
+}
+
+function updateKnownCount() {
+  const n = Object.keys(known).length;
+  $('#known-count').innerHTML = '<svg><use href="#i-check"/></svg>' + n.toLocaleString();
+}
+
+function toggleSettings(force) {
+  const open = force != null ? force : $('#settings').hidden;
+  $('#settings').hidden = !open;
+  $('#scrim').hidden = !open;
+  if (open) updateKnownCount();
+}
+
+$('#btn-settings').addEventListener('click', () => toggleSettings());
+$('#scrim').addEventListener('click', () => toggleSettings(false));
+document.querySelectorAll('#settings [data-theme]').forEach((b) => b.addEventListener('click', () => {
+  settings.theme = b.dataset.theme; saveSettings(); applySettings();
+}));
+document.querySelectorAll('#settings [data-script]').forEach((b) => b.addEventListener('click', () => {
+  if (settings.script === b.dataset.script) return;
+  settings.script = b.dataset.script; saveSettings(); applySettings();
+  if (view === 'reader') { const y = scrollY; closeSheet(); renderText(); window.scrollTo(0, y); }
+}));
+$('#s-size').addEventListener('input', (e) => { settings.size = +e.target.value; applySettings(); });
+$('#s-leading').addEventListener('input', (e) => { settings.leading = +e.target.value; applySettings(); });
+$('#s-size').addEventListener('change', saveSettings);
+$('#s-leading').addEventListener('change', saveSettings);
+
+/* ---------- export / import known words ---------- */
+$('#btn-export').addEventListener('click', async () => {
+  const data = JSON.stringify({ app: 'chinese-reader', version: 1, exported: new Date().toISOString(), known }, null, 1);
+  const name = 'known-words-' + new Date().toISOString().slice(0, 10) + '.json';
+  const blob = new Blob([data], { type: 'application/json' });
+  const file = new File([blob], name, { type: 'application/json' });
+  if (matchMedia('(pointer: coarse)').matches && navigator.canShare && navigator.canShare({ files: [file] })) {
+    try { await navigator.share({ files: [file] }); return; } catch (e) { if (e.name === 'AbortError') return; }
+  }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = name;
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+});
+$('#btn-import').addEventListener('click', () => $('#import-file').click());
+$('#import-file').addEventListener('change', async (e) => {
+  const f = e.target.files[0];
+  e.target.value = '';
+  if (!f) return;
+  try {
+    const data = JSON.parse(await f.text());
+    const incoming = data.known || data;
+    let added = 0;
+    for (const k in incoming) {
+      if (typeof k !== 'string' || !k) continue;
+      if (!known[k]) { known[k] = { t: 0, at: Date.now(), ...(typeof incoming[k] === 'object' ? incoming[k] : {}) }; added++; }
+    }
+    saveKnown(); updateKnownCount();
+    if (view === 'reader') renderText();
+    toast('+' + added.toLocaleString());
+  } catch (err) { toast('Could not read that file'); }
+});
+
+/* ================= bar ================= */
+$('#btn-back').addEventListener('click', () => {
+  if (view === 'compose' && $('#c-body').value.trim()) { saveCompose(); return; }
+  current = null; renderLibrary(); show('library');
+});
+$('#btn-new').addEventListener('click', newText);
+$('#lib-empty').addEventListener('click', newText);
+$('#btn-save').addEventListener('click', saveCompose);
+$('#btn-pinyin').addEventListener('click', () => { settings.pinyin = !settings.pinyin; saveSettings(); applyPinyin(); });
+$('#btn-select').addEventListener('click', () => setSelectMode(!selectMode));
+$('#sheet-known').addEventListener('click', () => { toggleKnown(levelKey()); updateKnownBtn(); });
+
+document.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Escape') { if (!$('#settings').hidden) toggleSettings(false); else if (!sheet.hidden) closeSheet(); else if (selectMode) setSelectMode(false); }
+  if (view === 'compose' && ev.key === 'Enter' && (ev.metaKey || ev.ctrlKey)) saveCompose();
+});
+
+let scrollSave;
+addEventListener('scroll', () => {
+  document.body.classList.toggle('scrolled', scrollY > 4);
+  if (view !== 'reader' || !current) return;
+  clearTimeout(scrollSave);
+  scrollSave = setTimeout(() => {
+    const max = document.documentElement.scrollHeight - innerHeight;
+    current.pos = max > 0 ? Math.min(1, scrollY / max) : 0;
+    saveTexts();
+  }, 300);
+}, { passive: true });
+
+/* ================= boot ================= */
+const SAMPLE = {
+  title: '故乡（节选）',
+  body: '我冒了严寒，回到相隔二千余里，别了二十余年的故乡去。\n时候既然是深冬；渐近故乡时，天气又阴晦了，冷风吹进船舱中，呜呜的响，从篷隙向外一望，苍黄的天底下，远近横着几个萧索的荒村，没有一些活气。我的心禁不住悲凉起来了。\n阿！这不是我二十年来时时记得的故乡？\n我所记得的故乡全不如此。我的故乡好得多了。但要我记起他的美丽，说出他的佳处来，却又没有影像，没有言辞了。仿佛也就如此。于是我自己解释说：故乡本也如此，——虽然没有进步，也未必有如我所感的悲凉，这只是我自己心情的改变罢了，因为我这次回乡，本没有什么好心绪。',
+};
+
+applySettings();
+applyPinyin();
+if (!store.get('seeded', false) && texts.length === 0) {
+  texts.push({ id: 'sample', title: SAMPLE.title, body: SAMPLE.body, created: Date.now(), pos: 0 });
+  saveTexts(); store.set('seeded', true);
+}
+renderLibrary();
+show('library');
+
+loadDict().then(() => {
+  $('#loading').classList.add('done');
+  if (view === 'reader') renderText();
+}).catch(() => {
+  $('#loading').classList.add('done');
+  toast('Dictionary failed to load');
+});
+
+if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+  navigator.serviceWorker.register('sw.js').catch(() => {});
+}
