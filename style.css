@@ -84,8 +84,7 @@ body.scrolled #bar { border-bottom-color: var(--rule); }
 .icon:hover { color: var(--fg); }
 .icon.glyph { font-family: var(--zh); font-size: 19px; }
 .icon[aria-pressed="false"] { color: var(--fg-faint); }
-#btn-pinyin[aria-pressed="true"] { color: var(--fg); }
-#btn-select[aria-pressed="true"] { color: var(--bg); background: var(--accent); }
+.icon[aria-pressed="true"] { color: var(--accent); background: var(--hl); }
 
 main { padding: 0 max(20px, env(safe-area-inset-left)) 0 max(20px, env(safe-area-inset-right)); }
 .view { max-width: 40rem; margin: 0 auto; }
