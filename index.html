@@ -35,6 +35,11 @@
   <symbol id="i-lines-tight" viewBox="0 0 24 24"><path d="M4 8h16M4 12h16M4 16h16"/></symbol>
   <symbol id="i-lines-loose" viewBox="0 0 24 24"><path d="M4 5h16M4 12h16M4 19h16"/></symbol>
   <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 4v11M7 10.5l5 5 5-5M5 20h14"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2.5h7a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/></symbol>
+  <symbol id="i-folder-plus" viewBox="0 0 24 24"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2.5h7a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/><path d="M12 11v5M9.5 13.5h5"/></symbol>
+  <symbol id="i-move" viewBox="0 0 24 24"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2.5h7a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/><path d="M10 13.5h5M13 11.5l2 2-2 2"/></symbol>
+  <symbol id="i-bookmark" viewBox="0 0 24 24"><path d="M7 3.5h10v17l-5-4-5 4z"/></symbol>
+  <symbol id="i-list" viewBox="0 0 24 24"><path d="M9 6.5h11M9 12h11M9 17.5h11"/><circle cx="4.5" cy="6.5" r=".6"/><circle cx="4.5" cy="12" r=".6"/><circle cx="4.5" cy="17.5" r=".6"/></symbol>
   <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 16V5M7 9.5l5-5 5 5M5 20h14"/></symbol>
 </svg>
 
@@ -47,6 +52,8 @@
   <div class="bar-r">
     <button id="btn-pinyin" class="icon glyph" aria-label="Pinyin" aria-pressed="true" hidden lang="zh-Hans">拼</button>
     <button id="btn-select" class="icon glyph" aria-label="Select sentences to translate" aria-pressed="false" hidden lang="zh-Hans">译</button>
+    <button id="btn-vocab" class="icon" aria-label="Lookups"><svg><use href="#i-list"/></svg></button>
+    <button id="btn-folder" class="icon" aria-label="New folder"><svg><use href="#i-folder-plus"/></svg></button>
     <button id="btn-new" class="icon" aria-label="New text"><svg><use href="#i-plus"/></svg></button>
     <button id="btn-save" class="icon" aria-label="Save" hidden><svg><use href="#i-check"/></svg></button>
     <button id="btn-settings" class="icon" aria-label="Settings"><svg><use href="#i-gear"/></svg></button>
@@ -62,6 +69,14 @@
   <section id="v-compose" class="view" hidden>
     <input id="c-title" type="text" placeholder="Title" autocomplete="off">
     <textarea id="c-body" placeholder="粘贴中文" lang="zh"></textarea>
+  </section>
+
+  <section id="v-vocab" class="view" hidden>
+    <div id="vocab-sort" class="seg-text" role="group">
+      <button data-sort="count" class="on">Most looked up</button>
+      <button data-sort="recent">Recent</button>
+    </div>
+    <ul id="vocab-list"></ul>
   </section>
 
   <section id="v-reader" class="view" hidden>
@@ -96,14 +111,21 @@
     <button data-script="s" lang="zh-Hans" aria-label="Simplified">简</button>
     <button data-script="t" lang="zh-Hant" aria-label="Traditional">繁</button>
   </div>
+  <div class="row toggle-row">
+    <span>Underline words</span>
+    <span class="spacer"></span>
+    <button id="s-underline" class="switch" role="switch" aria-checked="false" aria-label="Underline words"><span></span></button>
+  </div>
   <div class="row known-row">
     <span id="known-count"></span>
     <span class="spacer"></span>
-    <button id="btn-export" class="icon" aria-label="Export known words"><svg><use href="#i-up"/></svg></button>
-    <button id="btn-import" class="icon" aria-label="Import known words"><svg><use href="#i-down"/></svg></button>
+    <button id="btn-export" class="text-btn">Export</button>
+    <button id="btn-import" class="text-btn">Import</button>
     <input id="import-file" type="file" accept=".json,application/json" hidden>
   </div>
 </div>
+
+<div id="mover" class="panel" hidden></div>
 
 <div id="scrim" hidden></div>
 <div id="toast" hidden></div>

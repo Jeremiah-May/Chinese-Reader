@@ -10,9 +10,12 @@ It's a static web app with no build step and no server code. Open it once from i
 - **Long-press a word**, or tap ✓ in its entry, to mark it known. Its pinyin hides even when pinyin is on.
 - Looking up a known word brings its pinyin back. After lookups on three separate readings, it drops off the known list.
 - **拼** toggles pinyin. **译** switches to selection mode: tap a sentence to select it (tap again for the whole paragraph), then choose Translate from the system menu.
-- Settings (gear): light/dark, text size, line spacing, 简/繁, and export/import of known words.
+- **Bookmark:** tap the left margin beside a paragraph to bookmark it. The text reopens there. Tap the margin again to remove it. Without a bookmark, a text reopens where you left off.
+- **Folders:** the folder button on the main screen makes a folder. The folder-arrow button on a text moves it. Deleting a folder keeps its texts.
+- **Lookups** (list button on the main screen): every word you look up, with how many times. A word is counted once each time you open its entry, and each smaller word you step down to is counted too.
+- Settings (gear): light/dark, text size, line spacing, 简/繁, word underlining, and Export/Import. Export saves one backup file with known words, lookups, texts, folders and bookmarks. Import merges a backup into what's already on the device.
 
-Texts and known words are stored on the device only.
+Texts, folders and known words are stored on the device only.
 
 ## Updating
 

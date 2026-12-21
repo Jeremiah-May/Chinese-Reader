@@ -1,4 +1,4 @@
-const VERSION = 'reader-v2';
+const VERSION = 'reader-v5';
 const ASSETS = [
   './',
   'index.html',

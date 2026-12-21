@@ -13,15 +13,19 @@ const store = {
 };
 
 const settings = Object.assign(
-  { theme: 'light', size: 22, leading: 2.2, script: 's', pinyin: true },
+  { theme: 'light', size: 22, leading: 2.2, script: 's', pinyin: true, underline: false },
   store.get('settings', {})
 );
 let texts = store.get('texts', []);          // [{id, title, body, created, pos}]
 let known = store.get('known', {});          // { simplifiedWord: { t: shakyTaps, at: timestamp } }
+let folders = store.get('folders', []);      // [{id, name, created}]
+let lookups = store.get('lookups', {});      // { simplifiedWord: { n: count, first: ts, last: ts } }
 
 const saveSettings = () => store.set('settings', settings);
 const saveTexts = () => store.set('texts', texts);
 const saveKnown = () => store.set('known', known);
+const saveFolders = () => store.set('folders', folders);
+const saveLookups = () => store.set('lookups', lookups);
 
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
 
@@ -110,7 +114,8 @@ const PREFER = {
 };
 function entryScore(e, surface) {
   const pref = PREFER[surface];
-  if (pref && e.p.toLowerCase() === pref) return 100;
+  if (pref && e.p === pref) return 100;
+  if (pref && e.p.toLowerCase() === pref) return 90;
   const defs = e.d.split('/');
   let sc = 0;
   if (/^[a-zü]/.test(e.p)) sc += 6;           // proper nouns start with a capital
@@ -228,7 +233,8 @@ function renderText() {
   if (!current) return;
   if (!dict.ready) { textEl.innerHTML = ''; return; }
   const paras = parse(current.body);
-  const html = paras.map((sents, pi) => '<p data-p="' + pi + '">' + sents.map((toks) =>
+  const html = paras.map((sents, pi) => '<p data-p="' + pi + '"' + (current.bm === pi ? ' class="marked"' : '') + '>' +
+    '<span class="bm" role="button" aria-label="Bookmark"><svg><use href="#i-bookmark"/></svg></span>' + sents.map((toks) =>
     '<span class="s">' + toks.map((t) => (t.w ? renderWord(t.w) : esc(t.p))).join('') + '</span>'
   ).join('') + '</p>').join('');
   textEl.innerHTML = html;
@@ -238,6 +244,7 @@ function renderText() {
 
 function applyPinyin() {
   textEl.classList.toggle('nopy', !settings.pinyin);
+  textEl.classList.toggle('ul', !!settings.underline);
   $('#btn-pinyin').setAttribute('aria-pressed', String(settings.pinyin));
 }
 
@@ -251,21 +258,29 @@ function refreshKnown(key) {
 }
 
 /* ================= views ================= */
-const views = { library: $('#v-library'), compose: $('#v-compose'), reader: $('#v-reader') };
+const views = { library: $('#v-library'), compose: $('#v-compose'), reader: $('#v-reader'), vocab: $('#v-vocab') };
 let view = 'library';
+
+let folderId = null;   // folder being viewed in the library (null = top level)
+const folderOf = (t) => (t.folder && folders.some((f) => f.id === t.folder) ? t.folder : null);
 
 function show(v) {
   view = v;
   for (const k in views) views[k].hidden = k !== v;
   closeSheet();
+  closeMover();
   setSelectMode(false);
-  $('#btn-back').hidden = v === 'library';
-  $('#wordmark').hidden = v !== 'library';
+  const top = v === 'library' && !folderId;
+  $('#btn-back').hidden = top;
+  $('#wordmark').hidden = !top;
+  $('#btn-folder').hidden = !top;
+  $('#btn-vocab').hidden = !top;
   $('#btn-new').hidden = v !== 'library';
   $('#btn-save').hidden = v !== 'compose';
   $('#btn-pinyin').hidden = v !== 'reader';
   $('#btn-select').hidden = v !== 'reader';
-  $('#bar-title').textContent = v === 'reader' && current ? current.title : '';
+  const f = folders.find((x) => x.id === folderId);
+  $('#bar-title').textContent = v === 'reader' && current ? current.title : v === 'vocab' ? 'Lookups' : (v === 'library' && f ? f.name : '');
   window.scrollTo(0, 0);
 }
 
@@ -274,11 +289,60 @@ function fmtDate(ts) {
   return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: d.getFullYear() === new Date().getFullYear() ? undefined : 'numeric' });
 }
 
+function armButton(btn, onConfirm) {
+  btn.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    if (!btn.classList.contains('armed')) {
+      document.querySelectorAll('#lib-list .del.armed').forEach((b) => b.classList.remove('armed'));
+      btn.classList.add('armed');
+      setTimeout(() => btn.classList.remove('armed'), 3000);
+      return;
+    }
+    onConfirm();
+  });
+}
+
+function iconBtn(cls, icon, label) {
+  const b = document.createElement('button');
+  b.className = cls; b.setAttribute('aria-label', label);
+  b.innerHTML = `<svg><use href="#${icon}"/></svg>`;
+  return b;
+}
+
 function renderLibrary() {
+  if (folderId && !folders.some((f) => f.id === folderId)) folderId = null;
   const list = $('#lib-list');
   list.innerHTML = '';
-  $('#lib-empty').hidden = texts.length > 0;
-  for (const t of [...texts].sort((a, b) => (b.opened || b.created) - (a.opened || a.created))) {
+  const shownFolders = folderId ? [] : [...folders].sort((a, b) => a.name.localeCompare(b.name, 'zh'));
+  const shownTexts = texts.filter((t) => folderOf(t) === folderId)
+    .sort((a, b) => (b.opened || b.created) - (a.opened || a.created));
+  $('#lib-empty').hidden = shownFolders.length + shownTexts.length > 0;
+
+  for (const f of shownFolders) {
+    const li = document.createElement('li');
+    li.className = 'folder';
+    const open = document.createElement('button');
+    open.className = 'open';
+    const title = document.createElement('span'); title.className = 't';
+    title.innerHTML = '<span class="ico"><svg><use href="#i-folder"/></svg></span>';
+    title.append(f.name);
+    const meta = document.createElement('span'); meta.className = 'm';
+    const n = texts.filter((t) => t.folder === f.id).length;
+    meta.textContent = n + (n === 1 ? ' text' : ' texts');
+    open.append(title, meta);
+    open.addEventListener('click', () => { folderId = f.id; renderLibrary(); show('library'); });
+    const del = iconBtn('del', 'i-x', 'Delete folder');
+    // deleting a folder keeps its texts; they move back to the top level
+    armButton(del, () => {
+      texts.forEach((t) => { if (t.folder === f.id) t.folder = null; });
+      folders = folders.filter((x) => x.id !== f.id);
+      saveFolders(); saveTexts(); renderLibrary();
+    });
+    li.append(open, del);
+    list.append(li);
+  }
+
+  for (const t of shownTexts) {
     const li = document.createElement('li');
     const open = document.createElement('button');
     open.className = 'open';
@@ -286,25 +350,63 @@ function renderLibrary() {
     const meta = document.createElement('span'); meta.className = 'm';
     const pct = Math.round((t.pos || 0) * 100);
     meta.textContent = fmtDate(t.created) + ' · ' + Array.from(t.body.replace(/\s/g, '')).length.toLocaleString() + ' 字' + (pct > 2 ? ' · ' + pct + '%' : '');
+    if (t.bm != null) meta.insertAdjacentHTML('beforeend', ' · <span class="bmk"><svg><use href="#i-bookmark"/></svg></span>');
     open.append(title, meta);
     open.addEventListener('click', () => openText(t.id));
-    const del = document.createElement('button');
-    del.className = 'del'; del.setAttribute('aria-label', 'Delete');
-    del.innerHTML = '<svg><use href="#i-x"/></svg>';
-    del.addEventListener('click', (ev) => {
-      ev.stopPropagation();
-      if (!del.classList.contains('armed')) {
-        document.querySelectorAll('#lib-list .del.armed').forEach((b) => b.classList.remove('armed'));
-        del.classList.add('armed');
-        setTimeout(() => del.classList.remove('armed'), 3000);
-        return;
-      }
-      texts = texts.filter((x) => x.id !== t.id);
-      saveTexts(); renderLibrary();
-    });
-    li.append(open, del);
+    li.append(open);
+    if (folders.length) {
+      const mv = iconBtn('mv', 'i-move', 'Move to folder');
+      mv.addEventListener('click', (ev) => { ev.stopPropagation(); openMover(t); });
+      li.append(mv);
+    }
+    const del = iconBtn('del', 'i-x', 'Delete');
+    armButton(del, () => { texts = texts.filter((x) => x.id !== t.id); saveTexts(); renderLibrary(); });
+    li.append(del);
     list.append(li);
   }
+}
+
+function newFolder() {
+  if (view !== 'library' || folderId) return;
+  const existing = $('#lib-list input.new-folder');
+  if (existing) { existing.focus(); return; }
+  const li = document.createElement('li');
+  li.innerHTML = '<span class="ico" style="color:var(--fg-faint);display:inline-flex"><svg><use href="#i-folder"/></svg></span>';
+  const input = document.createElement('input');
+  input.className = 'new-folder'; input.placeholder = 'Folder name'; input.autocomplete = 'off';
+  li.append(input);
+  $('#lib-list').prepend(li);
+  $('#lib-empty').hidden = true;
+  let done = false;
+  const finish = (keep) => {
+    if (done) return; done = true;
+    const name = input.value.trim();
+    if (keep && name) { folders.push({ id: 'f' + Date.now().toString(36), name, created: Date.now() }); saveFolders(); }
+    renderLibrary();
+  };
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter') finish(true); if (e.key === 'Escape') finish(false); });
+  input.addEventListener('blur', () => finish(true));
+  input.focus();
+}
+
+function openMover(t) {
+  const box = $('#mover');
+  box.innerHTML = '';
+  const opts = [{ id: null, name: 'No folder' }, ...[...folders].sort((a, b) => a.name.localeCompare(b.name, 'zh'))];
+  for (const f of opts) {
+    const b = document.createElement('button');
+    b.innerHTML = `<svg><use href="#${f.id ? 'i-folder' : 'i-x'}"/></svg>`;
+    b.append(f.name);
+    if (folderOf(t) === f.id) b.className = 'cur';
+    b.addEventListener('click', () => { t.folder = f.id; saveTexts(); closeMover(); renderLibrary(); });
+    box.append(b);
+  }
+  box.hidden = false;
+  $('#scrim').hidden = false;
+}
+function closeMover() {
+  $('#mover').hidden = true;
+  if ($('#settings').hidden) $('#scrim').hidden = true;
 }
 
 function openText(id) {
@@ -314,25 +416,50 @@ function openText(id) {
   sessionTapped = new Set();
   show('reader');
   renderText();
-  requestAnimationFrame(() => {
-    const max = document.documentElement.scrollHeight - innerHeight;
-    window.scrollTo(0, (current.pos || 0) * max);
-  });
+  requestAnimationFrame(restorePosition);
+}
+
+function restorePosition() {
+  if (!current) return;
+  const mark = current.bm != null && textEl.querySelector(`p[data-p="${current.bm}"]`);
+  if (mark) {
+    window.scrollTo(0, mark.getBoundingClientRect().top + scrollY - $('#bar').offsetHeight - 16);
+    return;
+  }
+  const max = document.documentElement.scrollHeight - innerHeight;
+  window.scrollTo(0, (current.pos || 0) * max);
+}
+
+function toggleBookmark(p) {
+  const i = +p.dataset.p;
+  current.bm = current.bm === i ? null : i;
+  saveTexts();
+  textEl.querySelectorAll('p.marked').forEach((x) => x.classList.remove('marked'));
+  if (current.bm != null) p.classList.add('marked');
 }
 
 function newText() {
   $('#c-title').value = '';
   $('#c-body').value = '';
   show('compose');
+  growCompose();
   setTimeout(() => $('#c-body').focus(), 50);
 }
+
+// the paste box grows with its content so the page scrolls, not the box
+function growCompose() {
+  const ta = $('#c-body');
+  ta.style.height = 'auto';
+  ta.style.height = ta.scrollHeight + 'px';
+}
+$('#c-body').addEventListener('input', growCompose);
 
 function saveCompose() {
   const body = $('#c-body').value.trim();
   if (!body) { show('library'); return; }
   let title = $('#c-title').value.trim();
   if (!title) title = Array.from(body.split('\n')[0].trim()).slice(0, 24).join('');
-  const t = { id: Date.now().toString(36), title, body, created: Date.now(), pos: 0 };
+  const t = { id: Date.now().toString(36), title, body, created: Date.now(), pos: 0, folder: folderId };
   texts.push(t); saveTexts();
   renderLibrary();
   openText(t.id);
@@ -358,7 +485,7 @@ function levelsFor(surface, idx) {
     }
   }
   // sub-words containing the tapped character first (longest first), then the rest
-  subs.sort((x, y) => (y.has - x.has) || (y.len - x.len) || (x.start - y.start));
+  subs.sort((x, y) => (y.len - x.len) || (x.start - y.start));
   return out.concat(subs);
 }
 
@@ -370,10 +497,30 @@ function openWord(el, idx) {
     tap.li = cands.length ? cands[0] : 0;
   } else {
     clearHighlight();
-    tap = { el, surface, idx, levels: levelsFor(surface, idx), li: 0 };
+    tap = { el, surface, idx, levels: levelsFor(surface, idx), li: 0, counted: new Set() };
     countTap(el);
   }
   renderSheet();
+}
+
+// open the sheet for a word that isn't in the text (from the lookups list)
+function openEntry(word) {
+  clearHighlight();
+  tap = { el: null, surface: word, idx: 0, levels: levelsFor(word, 0), li: 0, counted: new Set(), noCount: true };
+  renderSheet();
+}
+
+// every lookup is counted once per opened entry, for the word and any part of it you step down to
+function countLookup(word) {
+  if (!tap || tap.noCount || tap.counted.has(word)) return;
+  tap.counted.add(word);
+  const e = pick(word);
+  const k = e ? keyOf(e, word) : word;
+  if (!e) return;
+  const now = Date.now();
+  const r = lookups[k] || (lookups[k] = { n: 0, first: now });
+  r.n++; r.last = now;
+  saveLookups();
 }
 
 function countTap(el) {
@@ -389,7 +536,7 @@ function countTap(el) {
 }
 
 function clearHighlight() {
-  textEl.querySelectorAll('.c.hl').forEach((c) => c.classList.remove('hl'));
+  textEl.querySelectorAll('.c.hl').forEach((c) => c.classList.remove('hl', 'hl-a', 'hl-z'));
 }
 
 function fmtDef(d, script) {
@@ -404,17 +551,22 @@ function fmtDef(d, script) {
     out += `<span class="ref" lang="${script === 't' ? 'zh-Hant' : 'zh-Hans'}">${esc(form)}</span> <span class="rp">${esc(pinyin(m[3]))}</span>`;
     last = re.lastIndex;
   }
-  out += esc(d.slice(last));
+  out += esc(d.slice(last)).replace(/\[((?:[A-Za-z:]+[1-5] ?)+)\]/g, (_, py) => `<span class="rp">${esc(pinyin(py.trim()))}</span>`);
   // bare simp|trad mentions like "CL:個|个"
   return out.replace(/([\u3400-\u9fff]+)\|([\u3400-\u9fff]+)/g, (_, t, s) => (script === 't' ? t : s));
 }
 
 function renderSheet() {
   const lv = tap.levels[tap.li];
+  countLookup(lv.s);
   clearHighlight();
-  tap.el.querySelectorAll('.c').forEach((c) => {
+  if (tap.el) tap.el.querySelectorAll('.c').forEach((c) => {
     const i = +c.dataset.c;
-    if (i >= lv.start && i < lv.start + lv.len) c.classList.add('hl');
+    if (i >= lv.start && i < lv.start + lv.len) {
+      c.classList.add('hl');
+      if (i === lv.start) c.classList.add('hl-a');
+      if (i === lv.start + lv.len - 1) c.classList.add('hl-z');
+    }
   });
 
   const script = settings.script;
@@ -424,19 +576,19 @@ function renderSheet() {
   const ordered = best ? [best, ...list.filter((e) => e !== best)] : [];
   const body = $('#sheet-body');
   const zhLang = script === 't' ? 'zh-Hant' : 'zh-Hans';
-  if (!ordered.length) {
-    body.innerHTML = `<div class="entry"><div class="hw"><span class="zh" lang="${zhLang}">${esc(lv.s)}</span></div><div class="none">—</div></div>`;
-  } else {
-    body.innerHTML = ordered.slice(0, 8).map((e) => {
-      const head = script === 't' ? e.t : e.s;
-      const alt = script === 't' ? e.s : e.t;
-      const defs = e.d.split('/');
-      return `<div class="entry"><div class="hw"><span class="zh" lang="${zhLang}">${esc(head)}</span>` +
-        `<span class="py">${esc(pinyin(e.p))}</span>` +
-        (alt !== head ? `<span class="alt" lang="${script === 't' ? 'zh-Hans' : 'zh-Hant'}">${esc(alt)}</span>` : '') +
-        `</div><ol class="defs${defs.length === 1 ? ' one' : ''}">` + defs.map((d) => `<li>${fmtDef(d, script)}</li>`).join('') + '</ol></div>';
-    }).join('');
-  }
+  const altLang = script === 't' ? 'zh-Hans' : 'zh-Hant';
+  const head = best ? formFor(best, lv.s, script) : lv.s;
+  // the other script's form(s), e.g. 发 → 發 / 髮
+  const alts = [...new Set(ordered.map((e) => (script === 't' ? e.s : e.t)))].filter((a) => a !== head);
+  let html = `<div class="hw"><span class="zh" lang="${zhLang}">${esc(head)}</span>` +
+    (alts.length ? `<span class="zh alt" lang="${altLang}">(${alts.map(esc).join(' / ')})</span>` : '') + '</div>';
+  if (!ordered.length) html += '<div class="none">—</div>';
+  html += ordered.slice(0, 8).map((e) => {
+    const defs = e.d.split('/');
+    return `<div class="entry"><div class="py">${esc(pinyin(e.p))}</div>` +
+      `<ol class="defs${defs.length === 1 ? ' one' : ''}">` + defs.map((d) => `<li>${fmtDef(d, script)}</li>`).join('') + '</ol></div>';
+  }).join('');
+  body.innerHTML = html;
 
   // step-down chips
   const lvBox = $('#sheet-levels');
@@ -456,7 +608,7 @@ function renderSheet() {
   updateKnownBtn();
   sheet.hidden = false;
   $('#sheet-inner').scrollTop = 0;
-  ensureVisible(tap.el);
+  if (tap.el) ensureVisible(tap.el);
 }
 
 function levelKey() {
@@ -528,6 +680,8 @@ textEl.addEventListener('contextmenu', (ev) => { if (!selectMode) ev.preventDefa
 
 textEl.addEventListener('click', (ev) => {
   if (suppressClick) { suppressClick = false; return; }
+  const bm = ev.target.closest('.bm');
+  if (bm) { toggleBookmark(bm.parentElement); return; }
   if (selectMode) { selectAt(ev); return; }
   const w = ev.target.closest('.w');
   if (!w) { closeSheet(); return; }
@@ -537,7 +691,8 @@ textEl.addEventListener('click', (ev) => {
 
 document.addEventListener('click', (ev) => {
   if (sheet.hidden) return;
-  if (ev.target.closest('#sheet, #text, #bar, #settings')) return;
+  // a click on a chip re-renders the sheet, which detaches the clicked element
+  if (!ev.target.isConnected || ev.target.closest('#sheet, #text, #bar, #settings, #vocab-list')) return;
   closeSheet();
 });
 
@@ -573,6 +728,8 @@ function applySettings() {
   root.style.setProperty('--leading', settings.leading);
   document.querySelectorAll('#settings [data-theme]').forEach((b) => b.classList.toggle('on', b.dataset.theme === settings.theme));
   document.querySelectorAll('#settings [data-script]').forEach((b) => b.classList.toggle('on', b.dataset.script === settings.script));
+  $('#s-underline').setAttribute('aria-checked', String(!!settings.underline));
+  textEl.classList.toggle('ul', !!settings.underline);
   $('#s-size').value = settings.size;
   $('#s-leading').value = settings.leading;
 }
@@ -590,7 +747,7 @@ function toggleSettings(force) {
 }
 
 $('#btn-settings').addEventListener('click', () => toggleSettings());
-$('#scrim').addEventListener('click', () => toggleSettings(false));
+$('#scrim').addEventListener('click', () => { toggleSettings(false); closeMover(); });
 document.querySelectorAll('#settings [data-theme]').forEach((b) => b.addEventListener('click', () => {
   settings.theme = b.dataset.theme; saveSettings(); applySettings();
 }));
@@ -599,15 +756,16 @@ document.querySelectorAll('#settings [data-script]').forEach((b) => b.addEventLi
   settings.script = b.dataset.script; saveSettings(); applySettings();
   if (view === 'reader') { const y = scrollY; closeSheet(); renderText(); window.scrollTo(0, y); }
 }));
+$('#s-underline').addEventListener('click', () => { settings.underline = !settings.underline; saveSettings(); applySettings(); });
 $('#s-size').addEventListener('input', (e) => { settings.size = +e.target.value; applySettings(); });
 $('#s-leading').addEventListener('input', (e) => { settings.leading = +e.target.value; applySettings(); });
 $('#s-size').addEventListener('change', saveSettings);
 $('#s-leading').addEventListener('change', saveSettings);
 
-/* ---------- export / import known words ---------- */
+/* ---------- export / import: known words, texts, folders ---------- */
 $('#btn-export').addEventListener('click', async () => {
-  const data = JSON.stringify({ app: 'chinese-reader', version: 1, exported: new Date().toISOString(), known }, null, 1);
-  const name = 'known-words-' + new Date().toISOString().slice(0, 10) + '.json';
+  const data = JSON.stringify({ app: 'chinese-reader', version: 3, exported: new Date().toISOString(), known, folders, texts, lookups });
+  const name = 'reader-backup-' + new Date().toISOString().slice(0, 10) + '.json';
   const blob = new Blob([data], { type: 'application/json' });
   const file = new File([blob], name, { type: 'application/json' });
   if (matchMedia('(pointer: coarse)').matches && navigator.canShare && navigator.canShare({ files: [file] })) {
@@ -625,32 +783,82 @@ $('#import-file').addEventListener('change', async (e) => {
   if (!f) return;
   try {
     const data = JSON.parse(await f.text());
-    const incoming = data.known || data;
-    let added = 0;
+    // merges: nothing already on this device is overwritten
+    const incoming = data.known || (data.texts ? {} : data);
+    let words = 0, added = 0;
     for (const k in incoming) {
-      if (typeof k !== 'string' || !k) continue;
-      if (!known[k]) { known[k] = { t: 0, at: Date.now(), ...(typeof incoming[k] === 'object' ? incoming[k] : {}) }; added++; }
+      if (!k || known[k]) continue;
+      known[k] = { t: 0, at: Date.now(), ...(typeof incoming[k] === 'object' ? incoming[k] : {}) };
+      words++;
     }
-    saveKnown(); updateKnownCount();
-    if (view === 'reader') renderText();
-    toast('+' + added.toLocaleString());
+    for (const fo of Array.isArray(data.folders) ? data.folders : []) {
+      if (fo && fo.id && fo.name && !folders.some((x) => x.id === fo.id)) folders.push(fo);
+    }
+    for (const t of Array.isArray(data.texts) ? data.texts : []) {
+      if (t && t.id && typeof t.body === 'string' && !texts.some((x) => x.id === t.id)) { texts.push(t); added++; }
+    }
+    if (data.lookups && typeof data.lookups === 'object') {
+      for (const k in data.lookups) {
+        const a = lookups[k], b = data.lookups[k];
+        if (!b || typeof b.n !== 'number') continue;
+        // keep the higher count when both devices have one
+        if (!a || b.n > a.n) lookups[k] = { ...b, first: Math.min(b.first || Date.now(), (a && a.first) || Infinity) };
+      }
+      saveLookups();
+    }
+    saveKnown(); saveFolders(); saveTexts(); updateKnownCount();
+    if (view === 'reader') renderText(); else renderLibrary();
+    toast(`${words.toLocaleString()} words · ${added} texts added`);
   } catch (err) { toast('Could not read that file'); }
 });
+
+/* ================= lookups list ================= */
+let vocabSort = 'count';
+function renderVocab() {
+  const list = $('#vocab-list');
+  list.innerHTML = '';
+  const keys = Object.keys(lookups).sort(vocabSort === 'count'
+    ? (a, b) => (lookups[b].n - lookups[a].n) || (lookups[b].last - lookups[a].last)
+    : (a, b) => lookups[b].last - lookups[a].last);
+  document.querySelectorAll('#vocab-sort button').forEach((b) => b.classList.toggle('on', b.dataset.sort === vocabSort));
+  if (!keys.length) { list.innerHTML = '<li class="vocab-empty" style="border:0">Words you tap while reading show up here.</li>'; return; }
+  const zhLang = settings.script === 't' ? 'zh-Hant' : 'zh-Hans';
+  for (const k of keys) {
+    const e = pick(k);
+    const li = document.createElement('li');
+    const b = document.createElement('button');
+    const zh = document.createElement('span'); zh.className = 'zh'; zh.lang = zhLang; zh.textContent = e ? (settings.script === 't' ? e.t : e.s) : k;
+    const py = document.createElement('span'); py.className = 'py'; py.textContent = e ? pinyin(e.p) : '';
+    const gl = document.createElement('span'); gl.className = 'gl'; gl.textContent = e ? e.d.split('/')[0] : '';
+    const n = document.createElement('span'); n.className = 'n'; n.textContent = lookups[k].n;
+    if (known[k]) n.insertAdjacentHTML('beforeend', '<span class="k"><svg><use href="#i-check"/></svg></span>');
+    b.append(zh, py, gl, n);
+    b.addEventListener('click', () => openEntry(k));
+    li.append(b);
+    list.append(li);
+  }
+}
+$('#btn-vocab').addEventListener('click', () => { if (!dict.ready) return; show('vocab'); renderVocab(); });
+document.querySelectorAll('#vocab-sort button').forEach((b) => b.addEventListener('click', () => { vocabSort = b.dataset.sort; renderVocab(); }));
 
 /* ================= bar ================= */
 $('#btn-back').addEventListener('click', () => {
   if (view === 'compose' && $('#c-body').value.trim()) { saveCompose(); return; }
+  if (view === 'library') folderId = null;
+  else if (view === 'vocab') folderId = null;
+  else if (current) folderId = folderOf(current);
   current = null; renderLibrary(); show('library');
 });
+$('#btn-folder').addEventListener('click', newFolder);
 $('#btn-new').addEventListener('click', newText);
 $('#lib-empty').addEventListener('click', newText);
 $('#btn-save').addEventListener('click', saveCompose);
 $('#btn-pinyin').addEventListener('click', () => { settings.pinyin = !settings.pinyin; saveSettings(); applyPinyin(); });
 $('#btn-select').addEventListener('click', () => setSelectMode(!selectMode));
-$('#sheet-known').addEventListener('click', () => { toggleKnown(levelKey()); updateKnownBtn(); });
+$('#sheet-known').addEventListener('click', () => { toggleKnown(levelKey()); updateKnownBtn(); if (view === 'vocab') renderVocab(); });
 
 document.addEventListener('keydown', (ev) => {
-  if (ev.key === 'Escape') { if (!$('#settings').hidden) toggleSettings(false); else if (!sheet.hidden) closeSheet(); else if (selectMode) setSelectMode(false); }
+  if (ev.key === 'Escape') { if (!$('#mover').hidden) closeMover(); else if (!$('#settings').hidden) toggleSettings(false); else if (!sheet.hidden) closeSheet(); else if (selectMode) setSelectMode(false); }
   if (view === 'compose' && ev.key === 'Enter' && (ev.metaKey || ev.ctrlKey)) saveCompose();
 });
 
@@ -683,7 +891,7 @@ show('library');
 
 loadDict().then(() => {
   $('#loading').classList.add('done');
-  if (view === 'reader') renderText();
+  if (view === 'reader') { renderText(); restorePosition(); }
 }).catch(() => {
   $('#loading').classList.add('done');
   toast('Dictionary failed to load');
