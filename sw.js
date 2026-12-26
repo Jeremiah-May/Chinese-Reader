@@ -1,11 +1,10 @@
-const VERSION = 'reader-v6';
+const VERSION = 'reader-v7';
 const ASSETS = [
   './',
   'index.html',
   'style.css',
   'app.js',
   'manifest.webmanifest',
-  'data/cedict.txt',
   'icons/apple-touch-icon.png',
   'icons/icon-192.png',
   'icons/icon-512.png',
@@ -22,7 +21,16 @@ const ASSETS = [
 ];
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(VERSION).then((c) => c.addAll(ASSETS)).then(() => self.skipWaiting()));
+  // The app shell must cache for the install to succeed. The large dictionary is cached
+  // separately so a dropped download doesn't block the install; the page retries it.
+  e.waitUntil(caches.open(VERSION).then(async (c) => {
+    await c.addAll(ASSETS);
+    try {
+      const old = await caches.match('data/cedict.txt');
+      if (old) await c.put('data/cedict.txt', old);
+      else await c.add('data/cedict.txt');
+    } catch (err) { /* fetched again on first use */ }
+  }).then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', (e) => {

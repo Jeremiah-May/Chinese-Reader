@@ -69,7 +69,9 @@ const dict = { entries: [], index: new Map(), maxLen: 1, ready: false };
 
 async function loadDict() {
   const res = await fetch('data/cedict.txt');
+  if (!res.ok) throw new Error('HTTP ' + res.status);
   const txt = await res.text();
+  if (txt.length < 1e6) throw new Error('incomplete');
   const lines = txt.split('\n');
   const { entries, index } = dict;
   let max = 1;
@@ -231,7 +233,13 @@ function renderWord(surface) {
 
 function renderText() {
   if (!current) return;
-  if (!dict.ready) { textEl.innerHTML = ''; return; }
+  if (!dict.ready) {
+    // plain text until the dictionary is ready, so reading never waits on it
+    textEl.innerHTML = current.body.replace(/\r\n?/g, '\n').split(/\n+/).map((l) => l.trim()).filter(Boolean)
+      .map((l, pi) => `<p data-p="${pi}"${current.bm === pi ? ' class="marked"' : ''}><span class="bm" role="button" aria-label="Bookmark"><svg><use href="#i-bookmark"/></svg></span>${esc(l)}</p>`).join('');
+    textEl.lang = settings.script === 't' ? 'zh-Hant' : 'zh-Hans';
+    return;
+  }
   const paras = parse(current.body);
   const html = paras.map((sents, pi) => '<p data-p="' + pi + '"' + (current.bm === pi ? ' class="marked"' : '') + '>' +
     '<span class="bm" role="button" aria-label="Bookmark"><svg><use href="#i-bookmark"/></svg></span>' + sents.map((toks) =>
@@ -933,13 +941,29 @@ if (!store.get('seeded', false) && texts.length === 0) {
 renderLibrary();
 show('library');
 
-loadDict().then(() => {
+// The dictionary is ~9 MB. Retry a few times on a flaky connection, and again
+// whenever the app comes back online or to the foreground.
+let dictLoading = false;
+async function ensureDict() {
+  if (dict.ready || dictLoading) return;
+  dictLoading = true;
+  $('#loading').classList.remove('done');
+  for (const wait of [0, 1500, 4000, 8000]) {
+    if (wait) await new Promise((r) => setTimeout(r, wait));
+    try {
+      dict.entries.length = 0; dict.index.clear();
+      await loadDict();
+      break;
+    } catch (e) { /* try again */ }
+  }
+  dictLoading = false;
   $('#loading').classList.add('done');
+  if (!dict.ready) { toast('Dictionary failed to load. It will retry when you reconnect.'); return; }
   if (view === 'reader') { renderText(); restorePosition(); }
-}).catch(() => {
-  $('#loading').classList.add('done');
-  toast('Dictionary failed to load');
-});
+}
+ensureDict();
+addEventListener('online', ensureDict);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) ensureDict(); });
 
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   navigator.serviceWorker.register('sw.js').catch(() => {});
