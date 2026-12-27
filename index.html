@@ -43,6 +43,7 @@
   <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5.5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="18.5" cy="12" r="1"/></symbol>
   <symbol id="i-edit" viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/></symbol>
   <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 16V5M7 9.5l5-5 5 5M5 20h14"/></symbol>
+  <symbol id="i-cards" viewBox="0 0 24 24"><rect x="3.5" y="7.5" width="12" height="13" rx="2"/><path d="M8 4.5h10.5a2 2 0 0 1 2 2V17"/></symbol>
 </svg>
 
 <header id="bar">
@@ -54,6 +55,7 @@
   <div class="bar-r">
     <button id="btn-pinyin" class="icon glyph" aria-label="Pinyin" aria-pressed="true" hidden lang="zh-Hans">拼</button>
     <button id="btn-select" class="icon glyph" aria-label="Select sentences to translate" aria-pressed="false" hidden lang="zh-Hans">译</button>
+    <button id="btn-quiz" class="icon" aria-label="Quiz words from this text" hidden><svg><use href="#i-cards"/></svg></button>
     <button id="btn-folder" class="icon" aria-label="New folder"><svg><use href="#i-folder-plus"/></svg></button>
     <button id="btn-new" class="icon" aria-label="New text"><svg><use href="#i-plus"/></svg></button>
     <button id="btn-save" class="icon" aria-label="Save" hidden><svg><use href="#i-check"/></svg></button>
@@ -74,6 +76,10 @@
   </section>
 
   <section id="v-vocab" class="view" hidden>
+    <div id="vocab-actions" hidden>
+      <button id="btn-review" class="text-btn"></button>
+      <button id="btn-anki" class="text-btn">Export to Anki</button>
+    </div>
     <div id="vocab-sort" class="seg-text" role="group">
       <button data-sort="count" class="on">Most looked up</button>
       <button data-sort="recent">Recent</button>
@@ -84,7 +90,14 @@
   <section id="v-reader" class="view" hidden>
     <article id="text"></article>
   </section>
+
+  <section id="v-quiz" class="view" hidden></section>
 </main>
+
+<div id="quiz-bar" hidden>
+  <button id="quiz-start"></button>
+  <button id="quiz-dismiss" aria-label="Dismiss"><svg><use href="#i-x"/></svg></button>
+</div>
 
 <div id="sheet" hidden>
   <div id="sheet-inner">
@@ -118,6 +131,10 @@
     <span class="spacer"></span>
     <button id="s-underline" class="switch" role="switch" aria-checked="false" aria-label="Underline words"><span></span></button>
   </div>
+  <div class="row slider quiz-row">
+    <span id="s-quiz-label"></span>
+    <input id="s-quiz" type="range" min="0" max="40" step="1" aria-label="Lookups before a quiz is offered">
+  </div>
   <div class="row seg seg-words">
     <button id="btn-export">Export</button>
     <button id="btn-import">Import</button>
@@ -131,6 +148,7 @@
 <div id="toast" hidden></div>
 <div id="loading"><span></span></div>
 
+<script src="vendor/ts-fsrs.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

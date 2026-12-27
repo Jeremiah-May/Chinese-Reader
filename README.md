@@ -13,9 +13,15 @@ It's a static web app with no build step and no server code. Open it once from i
 - **Bookmark:** tap the left margin beside a paragraph to bookmark it. The text reopens there. Tap the margin again to remove it. Without a bookmark, a text reopens where you left off.
 - **Folders:** the folder button on the main screen makes a folder. The ⋯ button on a text lets you edit its title and body, or move it to a folder. Deleting a folder keeps its texts.
 - **Lookups** (list button, next to settings): every word you look up, with how many times. A word is counted once each time you open its entry, and each smaller word you step down to is counted too.
-- Settings (gear): light/dark, text size, line spacing, 简/繁, underlining of multi-character words, and Export/Import. Export saves one backup file with known words, lookups, texts, folders and bookmarks. Import merges a backup into what's already on the device.
+- **Flashcards:** every lookup is a card, with Traditional and Simplified on the front and pinyin and English on the back. Answer Again, Hard, Good or Easy (keys 1 to 4; Space shows the answer). Again brings the word back later in the same quiz; the other three finish it.
+  - After 10 different lookups in a text, a bar offers to quiz you on them. Change the number, or turn it off, in Settings.
+  - The cards button in a text quizzes every word you've looked up that appears in it.
+  - **Review** on the Lookups page covers words that are due, plus up to 20 that have never been quizzed.
+  - Scheduling uses FSRS. Only your first answer for a word in each quiz changes its schedule.
+- **Export to Anki** (Lookups page): a text file with the fields Character (Traditional), Character (Simplified), Pinyin and English. When importing, choose your note type and check that Existing notes is set to Preserve, so notes you already have aren't changed.
+- Settings (gear): light/dark, text size, line spacing, 简/繁, underlining of multi-character words, the quiz prompt, and Export/Import. Export saves one backup file with known words, lookups, card progress, texts, folders and bookmarks. Import merges a backup into what's already on the device.
 
-Texts, folders and known words are stored on the device only.
+Texts, folders, known words and card progress are stored on the device only.
 
 ## Updating
 
@@ -24,4 +30,5 @@ Bump `VERSION` in `sw.js` whenever any file changes, or installed copies will ke
 ## Credits
 
 - Dictionary: [CC-CEDICT](https://cc-cedict.org/wiki/), licensed CC BY-SA 4.0, via the [cedict-json](https://github.com/matt-tingen/cedict-json) package (Dec. 2025 data). See `data/CEDICT-LICENSE.txt`.
+- Scheduling: [ts-fsrs](https://github.com/open-spaced-repetition/ts-fsrs) 6.0.1, MIT License, unmodified. See `vendor/TS-FSRS-LICENSE.txt`.
 - Fonts: Source Serif 4 and Source Sans 3 by Adobe, SIL Open Font License 1.1.

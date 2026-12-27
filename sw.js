@@ -1,9 +1,10 @@
-const VERSION = 'reader-v7';
+const VERSION = 'reader-v8';
 const ASSETS = [
   './',
   'index.html',
   'style.css',
   'app.js',
+  'vendor/ts-fsrs.js',
   'manifest.webmanifest',
   'icons/apple-touch-icon.png',
   'icons/icon-192.png',

@@ -13,19 +13,24 @@ const store = {
 };
 
 const settings = Object.assign(
-  { theme: 'light', size: 22, leading: 2.2, script: 's', pinyin: true, underline: false },
+  { theme: 'light', size: 22, leading: 2.2, script: 's', pinyin: true, underline: false, quizAfter: 10 },
   store.get('settings', {})
 );
 let texts = store.get('texts', []);          // [{id, title, body, created, pos}]
 let known = store.get('known', {});          // { simplifiedWord: { t: shakyTaps, at: timestamp } }
 let folders = store.get('folders', []);      // [{id, name, created}]
-let lookups = store.get('lookups', {});      // { simplifiedWord: { n: count, first: ts, last: ts } }
+let lookups = store.get('lookups', {});      /* { simplifiedWord: { n: count, first: ts, last: ts,
+                                                t: Traditional form if looked up that way, x: [text ids], a: exported to Anki } } */
+let cards = store.get('cards', {});          // { simplifiedWord: FSRS state }, only for words that have been quizzed
+let session = store.get('session', null);    // { id: text id, words: [] } looked up since the last quiz
 
 const saveSettings = () => store.set('settings', settings);
 const saveTexts = () => store.set('texts', texts);
 const saveKnown = () => store.set('known', known);
 const saveFolders = () => store.set('folders', folders);
 const saveLookups = () => store.set('lookups', lookups);
+const saveCards = () => store.set('cards', cards);
+const saveSession = () => store.set('session', session);
 
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
 
@@ -116,8 +121,6 @@ const PREFER = {
 };
 function entryScore(e, surface) {
   const pref = PREFER[surface];
-  if (pref && e.p === pref) return 100;
-  if (pref && e.p.toLowerCase() === pref) return 90;
   const defs = e.d.split('/');
   let sc = 0;
   if (/^[a-zü]/.test(e.p)) sc += 6;           // proper nouns start with a capital
@@ -126,6 +129,9 @@ function entryScore(e, surface) {
   sc += Math.min(defs.length - weak, 6) * 0.5;
   if (surface && e.s === surface) sc += 0.25;
   if (/ (?:xx|r)5$/.test(e.p)) sc -= 1;
+  // the listed reading wins; between entries that share it (裏 / 裡), the fuller one does
+  if (pref && e.p === pref) sc += 100;
+  else if (pref && e.p.toLowerCase() === pref) sc += 50;
   return sc;
 }
 function pick(surface) {
@@ -266,7 +272,7 @@ function refreshKnown(key) {
 }
 
 /* ================= views ================= */
-const views = { library: $('#v-library'), compose: $('#v-compose'), reader: $('#v-reader'), vocab: $('#v-vocab') };
+const views = { library: $('#v-library'), compose: $('#v-compose'), reader: $('#v-reader'), vocab: $('#v-vocab'), quiz: $('#v-quiz') };
 let view = 'library';
 
 let folderId = null;   // folder being viewed in the library (null = top level)
@@ -287,8 +293,11 @@ function show(v) {
   $('#btn-save').hidden = v !== 'compose';
   $('#btn-pinyin').hidden = v !== 'reader';
   $('#btn-select').hidden = v !== 'reader';
+  $('#btn-quiz').hidden = v !== 'reader';
+  if (v !== 'quiz') quiz = null;
+  updateQuizBar();
   const f = folders.find((x) => x.id === folderId);
-  $('#bar-title').textContent = v === 'reader' && current ? current.title : v === 'vocab' ? 'Lookups' : (v === 'library' && f ? f.name : '');
+  $('#bar-title').textContent = v === 'reader' && current ? current.title : v === 'vocab' ? 'Lookups' : v === 'quiz' ? 'Quiz' : (v === 'library' && f ? f.name : '');
   window.scrollTo(0, 0);
 }
 
@@ -563,7 +572,14 @@ function countLookup(word) {
   const now = Date.now();
   const r = lookups[k] || (lookups[k] = { n: 0, first: now });
   r.n++; r.last = now;
+  // a Traditional surface says which word it is (发 could be 發 or 髮)
+  if (word !== e.s) r.t = e.t; else delete r.t;
+  if (current) {
+    if (!r.x) r.x = [];
+    if (!r.x.includes(current.id)) r.x.push(current.id);
+  }
   saveLookups();
+  noteSessionWord(k);
 }
 
 function countTap(el) {
@@ -775,6 +791,8 @@ function applySettings() {
   textEl.classList.toggle('ul', !!settings.underline);
   $('#s-size').value = settings.size;
   $('#s-leading').value = settings.leading;
+  $('#s-quiz').value = settings.quizAfter;
+  $('#s-quiz-label').textContent = settings.quizAfter ? `Quiz after ${settings.quizAfter}` : 'Quiz prompt off';
 }
 
 function updateKnownCount() {}
@@ -801,20 +819,27 @@ $('#s-size').addEventListener('input', (e) => { settings.size = +e.target.value;
 $('#s-leading').addEventListener('input', (e) => { settings.leading = +e.target.value; applySettings(); });
 $('#s-size').addEventListener('change', saveSettings);
 $('#s-leading').addEventListener('change', saveSettings);
+$('#s-quiz').addEventListener('input', (e) => { settings.quizAfter = +e.target.value; applySettings(); updateQuizBar(); });
+$('#s-quiz').addEventListener('change', saveSettings);
 
-/* ---------- export / import: known words, texts, folders ---------- */
-$('#btn-export').addEventListener('click', async () => {
-  const data = JSON.stringify({ app: 'chinese-reader', version: 3, exported: new Date().toISOString(), known, folders, texts, lookups });
-  const name = 'reader-backup-' + new Date().toISOString().slice(0, 10) + '.json';
-  const blob = new Blob([data], { type: 'application/json' });
-  const file = new File([blob], name, { type: 'application/json' });
+/* ---------- export / import: known words, lookups, cards, texts, folders ---------- */
+// resolves to false only when the share sheet was cancelled
+async function saveFile(text, name, type) {
+  const blob = new Blob([text], { type });
+  const file = new File([blob], name, { type });
   if (matchMedia('(pointer: coarse)').matches && navigator.canShare && navigator.canShare({ files: [file] })) {
-    try { await navigator.share({ files: [file] }); return; } catch (e) { if (e.name === 'AbortError') return; }
+    try { await navigator.share({ files: [file] }); return true; } catch (e) { if (e.name === 'AbortError') return false; }
   }
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob); a.download = name;
   document.body.append(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  return true;
+}
+$('#btn-export').addEventListener('click', () => {
+  const data = JSON.stringify({ app: 'chinese-reader', version: 4, exported: new Date().toISOString(), known, folders, texts, lookups, cards });
+  const name = 'reader-backup-' + new Date().toISOString().slice(0, 10) + '.json';
+  saveFile(data, name, 'application/json');
 });
 $('#btn-import').addEventListener('click', () => $('#import-file').click());
 $('#import-file').addEventListener('change', async (e) => {
@@ -842,12 +867,22 @@ $('#import-file').addEventListener('change', async (e) => {
         const a = lookups[k], b = data.lookups[k];
         if (!b || typeof b.n !== 'number') continue;
         // keep the higher count when both devices have one
-        if (!a || b.n > a.n) lookups[k] = { ...b, first: Math.min(b.first || Date.now(), (a && a.first) || Infinity) };
+        const x = [...new Set([...((a && a.x) || []), ...(Array.isArray(b.x) ? b.x : [])])];
+        if (!a || b.n > a.n) lookups[k] = { ...a, ...b, first: Math.min(b.first || Date.now(), (a && a.first) || Infinity) };
+        if (x.length) lookups[k].x = x;
       }
       saveLookups();
     }
+    if (data.cards && typeof data.cards === 'object') {
+      for (const k in data.cards) {
+        const b = data.cards[k];
+        // keep whichever device reviewed the word last
+        if (validCard(b) && (!cards[k] || b.last > cards[k].last)) cards[k] = b;
+      }
+      saveCards();
+    }
     saveKnown(); saveFolders(); saveTexts(); updateKnownCount();
-    if (view === 'reader') renderText(); else renderLibrary();
+    if (view === 'reader') renderText(); else if (view === 'vocab') renderVocab(); else renderLibrary();
     toast(`${words.toLocaleString()} words · ${added} texts added`);
   } catch (err) { toast('Could not read that file'); }
 });
@@ -861,6 +896,7 @@ function renderVocab() {
     ? (a, b) => (lookups[b].n - lookups[a].n) || (lookups[b].last - lookups[a].last)
     : (a, b) => lookups[b].last - lookups[a].last);
   document.querySelectorAll('#vocab-sort button').forEach((b) => b.classList.toggle('on', b.dataset.sort === vocabSort));
+  renderVocabActions(keys.length);
   if (!keys.length) { list.innerHTML = '<li class="vocab-empty" style="border:0">Words you tap while reading show up here.</li>'; return; }
   const zhLang = settings.script === 't' ? 'zh-Hant' : 'zh-Hans';
   for (const k of keys) {
@@ -887,10 +923,244 @@ $('#btn-vocab').addEventListener('click', () => {
 });
 document.querySelectorAll('#vocab-sort button').forEach((b) => b.addEventListener('click', () => { vocabSort = b.dataset.sort; renderVocab(); }));
 
+/* ================= flashcards ================= */
+/* ---------- card content ---------- */
+// joined like a dictionary headword: yi4 gong1 → yìgōng, Xi1 an1 → Xī'ān
+function joinedPinyin(p) {
+  let out = '';
+  for (const syl of p.split(' ')) {
+    const s = syl === 'r5' ? 'r' : syllable(syl);
+    if (!out) out = s;
+    else if (!/^[a-zü:]+[1-5]$/.test(syl)) out += (/^[A-Z]/.test(syl) || /[,，]$/.test(out) ? ' ' : '') + s;
+    else out += (/^[aoe]/.test(syl) && /\p{L}$/u.test(out) ? "'" : '') + s;
+  }
+  return out;
+}
+
+// Everything a card shows: the likeliest reading first, then the word's other readings. A word looked up
+// in Simplified may stand for several Traditional ones, so entries with a different form carry it.
+function cardFor(k) {
+  const trad = lookups[k] && lookups[k].t;
+  const main = pick(trad || k);
+  if (!main) return null;
+  const others = lookup(k).filter((e) => e !== main && e.s === main.s && (!trad || e.t === main.t) &&
+    !e.d.split('/').every((d) => LOW_VALUE.test(d) || /^unofficial variant of |\(surname\)$/.test(d)));
+  return {
+    k, t: main.t, s: main.s,
+    entries: [main, ...others].map((e) => ({ t: e.t === main.t ? '' : e.t, py: joinedPinyin(e.p), defs: e.d.split('/') })),
+  };
+}
+
+/* ---------- scheduling ---------- */
+// FSRS-6 in whole days: the drill inside a quiz takes the place of same-day learning steps.
+let scheduler = null;
+if (window.FSRS) {
+  window.FSRS.DefaultScheduler({ version: 'FSRS-6', desiredRetention: 0.9, enableShortTerm: false })
+    .then((s) => { scheduler = s; }).catch(() => {});
+}
+const validCard = (c) => !!c && ['s', 'd', 'due', 'last'].every((f) => Number.isFinite(c[f]));
+
+function rateCard(k, grade) {
+  if (!scheduler) return;
+  const now = new Date();
+  const c = cards[k];
+  const card = scheduler.newCard({ now });
+  if (validCard(c)) {
+    Object.assign(card, {
+      stability: c.s, difficulty: c.d, dueAt: new Date(c.due), lastReviewAt: new Date(Math.min(c.last, +now)),
+      state: window.FSRS.State.Review, scheduleStatus: 'review', reps: c.r || 1, lapses: c.l || 0, scheduledDays: c.i || 0,
+    });
+  }
+  const n = scheduler.review({ card, grade, now }).card;
+  cards[k] = { s: n.stability, d: n.difficulty, due: +n.dueAt, last: +now, r: n.reps, l: n.lapses, i: n.scheduledDays };
+  saveCards();
+}
+
+/* ---------- which words to quiz ---------- */
+const NEW_PER_REVIEW = 20;
+const shuffle = (a) => {
+  for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
+  return a;
+};
+const dueTime = (k) => (cards[k] ? cards[k].due : 0);
+
+function reviewWords() {
+  const end = new Date().setHours(23, 59, 59, 999);
+  const all = Object.keys(lookups).filter((k) => pick(k));
+  const due = all.filter((k) => cards[k] && cards[k].due <= end).sort((a, b) => cards[a].due - cards[b].due);
+  const fresh = all.filter((k) => !cards[k]).sort((a, b) => lookups[b].n - lookups[a].n || lookups[b].last - lookups[a].last);
+  return due.concat(fresh.slice(0, NEW_PER_REVIEW));
+}
+
+// Looked-up words that appear in the open text, plus smaller words looked up inside its words.
+function storyWords() {
+  const found = new Set();
+  for (const sents of parse(current.body)) for (const toks of sents) for (const t of toks) {
+    if (!t.w) continue;
+    const k = keyOf(pick(t.w), t.w);
+    if (lookups[k]) found.add(k);
+  }
+  for (const k in lookups) if ((lookups[k].x || []).includes(current.id) && pick(k)) found.add(k);
+  // new and overdue words first
+  return shuffle([...found]).sort((a, b) => dueTime(a) - dueTime(b));
+}
+
+/* ---------- the prompt while reading ---------- */
+function noteSessionWord(k) {
+  if (view !== 'reader' || !current) return;
+  if (!session || session.id !== current.id) session = { id: current.id, words: [] };
+  if (!session.words.includes(k)) session.words.push(k);
+  saveSession();
+  updateQuizBar();
+}
+function updateQuizBar() {
+  const n = session && current && session.id === current.id ? session.words.length : 0;
+  const on = view === 'reader' && dict.ready && settings.quizAfter > 0 && n >= settings.quizAfter;
+  $('#quiz-bar').hidden = !on;
+  if (on) $('#quiz-start').textContent = n === 1 ? 'Quiz this word?' : `Quiz these ${n} words?`;
+}
+$('#quiz-start').addEventListener('click', () => startQuiz(shuffle([...session.words])));
+$('#quiz-dismiss').addEventListener('click', () => { session = null; saveSession(); updateQuizBar(); });
+$('#btn-quiz').addEventListener('click', () => {
+  if (!dict.ready) return;
+  const words = storyWords();
+  if (words.length) startQuiz(words);
+  else toast('Look up some words in this text first');
+});
+
+/* ---------- the quiz ---------- */
+let quiz = null;   // { queue, total, rated, missed, shown, from, y }
+
+function startQuiz(words) {
+  const queue = words.filter((k) => cardFor(k));
+  if (!queue.length) return;
+  const from = view, y = scrollY;
+  show('quiz');
+  quiz = { queue, total: queue.length, rated: new Set(), missed: new Set(), shown: false, from, y };
+  renderQuiz();
+}
+
+function endQuiz() {
+  const { from, y } = quiz;
+  show(from);
+  if (from === 'vocab') renderVocab();
+  window.scrollTo(0, y);
+}
+
+function renderQuiz() {
+  const box = $('#v-quiz');
+  if (document.activeElement) document.activeElement.blur();
+  if (!quiz.queue.length) { renderQuizEnd(box); return; }
+  const c = cardFor(quiz.queue[0]);
+  let html = `<div class="q-count">${quiz.queue.length} left</div>` +
+    `<div class="q-front${Array.from(c.t).length > 5 ? ' long' : ''}"><div lang="zh-Hant">${esc(c.t)}</div><div lang="zh-Hans">${esc(c.s)}</div></div>`;
+  if (quiz.shown) {
+    html += '<div class="q-back">' + c.entries.map((e) => `<div class="entry"><div class="py">${e.t ? `<span class="ref" lang="zh-Hant">${esc(e.t)}</span> ` : ''}${esc(e.py)}</div>` +
+      `<ol class="defs${e.defs.length === 1 ? ' one' : ''}">` + e.defs.map((d) => `<li>${fmtDef(d, settings.script)}</li>`).join('') + '</ol></div>').join('') + '</div>';
+  }
+  html += '<div class="q-actions"><div>' + (quiz.shown
+    ? ['Again', 'Hard', 'Good', 'Easy'].map((l, i) => `<button data-grade="${i + 1}">${l}</button>`).join('')
+    : '<button data-show>Show answer</button>') + '</div></div>';
+  box.innerHTML = html;
+  window.scrollTo(0, 0);
+}
+
+function renderQuizEnd(box) {
+  const missed = [...quiz.missed].map(cardFor);
+  box.innerHTML = `<div class="q-done">${quiz.total === 1 ? '1 word' : quiz.total + ' words'} done</div>` +
+    (missed.length ? '<p class="q-sub">Took more than one try</p><ul class="q-missed">' + missed.map((c) =>
+      `<li><span class="zh" lang="${settings.script === 't' ? 'zh-Hant' : 'zh-Hans'}">${esc(settings.script === 't' ? c.t : c.s)}</span>` +
+      `<span class="py">${esc(c.entries[0].py)}</span><span class="gl">${fmtDef(c.entries[0].defs[0], settings.script)}</span></li>`).join('') + '</ul>' : '') +
+    `<div class="q-actions"><div><button data-end>${quiz.from === 'reader' ? 'Back to reading' : 'Done'}</button></div></div>`;
+  window.scrollTo(0, 0);
+}
+
+function answerQuiz(grade) {
+  const k = quiz.queue.shift();
+  // later tries in the same quiz are practice; only the first says how well the word was remembered
+  if (!quiz.rated.has(k)) { quiz.rated.add(k); rateCard(k, grade); }
+  if (grade === 1) {
+    quiz.missed.add(k);
+    quiz.queue.splice(Math.min(4, quiz.queue.length), 0, k);
+  } else if (session && session.words.includes(k)) {
+    session.words = session.words.filter((w) => w !== k);
+    saveSession();
+  }
+  quiz.shown = false;
+  renderQuiz();
+}
+
+$('#v-quiz').addEventListener('click', (ev) => {
+  if (!quiz) return;
+  const b = ev.target.closest('button');
+  if (b && b.dataset.grade) answerQuiz(+b.dataset.grade);
+  else if (b && 'end' in b.dataset) endQuiz();
+  else if (!quiz.shown && quiz.queue.length) { quiz.shown = true; renderQuiz(); }
+});
+document.addEventListener('keydown', (ev) => {
+  if (view !== 'quiz' || !quiz || ev.repeat || ev.metaKey || ev.ctrlKey || ev.altKey || !$('#settings').hidden) return;
+  if (ev.target.closest && ev.target.closest('button, input')) return;
+  const go = ev.key === ' ' || ev.key === 'Enter';
+  if (!go && !/^[1-4]$/.test(ev.key)) return;
+  ev.preventDefault();
+  if (!quiz.queue.length) { if (go) endQuiz(); }
+  else if (!quiz.shown) { if (go) { quiz.shown = true; renderQuiz(); } }
+  else answerQuiz(go ? 3 : +ev.key);
+});
+
+/* ---------- lookups page: review and Anki export ---------- */
+function renderVocabActions(count) {
+  $('#vocab-actions').hidden = !count;
+  if (!count) return;
+  const n = reviewWords().length;
+  $('#btn-review').disabled = !n;
+  $('#btn-review').textContent = n ? `Review ${n}` : 'Nothing to review';
+}
+$('#btn-review').addEventListener('click', () => startQuiz(shuffle(reviewWords())));
+
+// plain-text definitions: "彈幕|弹幕[dan4 mu4]" → "彈幕|弹幕 (dànmù)"
+const ankiEsc = (s) => s.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+const ankiDef = (d) => ankiEsc(d.replace(/\bpr\. \[([A-Za-z: ]+[1-5])\]/g, (_, p) => 'pr. ' + joinedPinyin(p)).replace(/\s?\[((?:[A-Za-z:]+[1-5]?[ ,·]*)+)\]/g, (_, p) => ` (${joinedPinyin(p.trim())})`));
+function ankiRow(c) {
+  const list = (defs) => (defs.length === 1 ? ankiDef(defs[0]) : defs.map((d, i) => `${i + 1}. ${ankiDef(d)}`).join('<br>'));
+  const english = c.entries.length === 1 ? list(c.entries[0].defs)
+    : c.entries.map((e) => `[${ankiEsc(e.t ? e.t + ' ' + e.py : e.py)}]<br>${list(e.defs)}`).join('<br><br>');
+  const py = [...new Set(c.entries.map((e) => e.py))].join(' / ');
+  return [ankiEsc(c.t), ankiEsc(c.s), ankiEsc(py), english].map((f) => `"${f.replace(/"/g, '""')}"`).join('\t');
+}
+async function exportAnki(keys) {
+  const head = ['#separator:tab', '#html:true', '#if matches:keep current',
+    '#columns:Character (Traditional)\tCharacter (Simplified)\tPinyin\tEnglish'];
+  const ok = await saveFile(head.concat(keys.map((k) => ankiRow(cardFor(k)))).join('\n') + '\n',
+    'reader-anki-' + new Date().toISOString().slice(0, 10) + '.txt', 'text/plain');
+  if (!ok) return;
+  keys.forEach((k) => { lookups[k].a = 1; });
+  saveLookups();
+}
+$('#btn-anki').addEventListener('click', () => {
+  const all = Object.keys(lookups).filter((k) => cardFor(k)).sort((a, b) => lookups[a].first - lookups[b].first);
+  const fresh = all.filter((k) => !lookups[k].a);
+  const box = $('#mover');
+  box.innerHTML = '';
+  const add = (label, keys) => {
+    const b = document.createElement('button');
+    b.innerHTML = '<svg><use href="#i-up"/></svg>';
+    b.append(`${label} (${keys.length.toLocaleString()})`);
+    b.addEventListener('click', () => { closeMover(); exportAnki(keys); });
+    box.append(b);
+  };
+  if (fresh.length && fresh.length < all.length) add('New since last export', fresh);
+  add('All lookups', all);
+  box.insertAdjacentHTML('beforeend', '<p class="note">In Anki, choose your note type and check that Existing notes is set to Preserve. Notes you already have stay as they are.</p>');
+  box.hidden = false;
+  $('#scrim').hidden = false;
+});
+
 /* ================= bar ================= */
 $('#btn-back').addEventListener('click', () => {
   if (view === 'compose' && $('#c-body').value.trim()) { saveCompose(); return; }
   if (view === 'compose') editingId = null;
+  if (view === 'quiz') { endQuiz(); return; }
   if (view === 'vocab' && vocabReturn != null && current) {
     const y = vocabReturn; vocabReturn = null;
     show('reader'); renderText(); window.scrollTo(0, y);
@@ -920,6 +1190,7 @@ addEventListener('scroll', () => {
   if (view !== 'reader' || !current) return;
   clearTimeout(scrollSave);
   scrollSave = setTimeout(() => {
+    if (view !== 'reader' || !current) return;   // left the text before the timer fired
     const max = document.documentElement.scrollHeight - innerHeight;
     current.pos = max > 0 ? Math.min(1, scrollY / max) : 0;
     saveTexts();
@@ -959,7 +1230,7 @@ async function ensureDict() {
   dictLoading = false;
   $('#loading').classList.add('done');
   if (!dict.ready) { toast('Dictionary failed to load. It will retry when you reconnect.'); return; }
-  if (view === 'reader') { renderText(); restorePosition(); }
+  if (view === 'reader') { renderText(); restorePosition(); updateQuizBar(); }
 }
 ensureDict();
 addEventListener('online', ensureDict);
