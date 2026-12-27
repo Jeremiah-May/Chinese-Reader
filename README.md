@@ -7,6 +7,8 @@ It's a static web app with no build step and no server code. Open it once from i
 ## Using it
 
 - **Tap a word** to look it up. Tap the same word again to step down to the smaller words inside it.
+- **Audio:** tapping a word says it, and so does each step down. Tap the large word in its entry to hear it again. On flashcards, Show answer says the word and tapping it repeats it. The **Speak words** switch in Settings turns the automatic part off. The voice is the device's own Mandarin voice. If an iPhone reads in Cantonese, check the Siri language and Settings › Accessibility › Spoken Content › Voices › Chinese.
+- **Names** of people are kept together and labeled Name. The app looks for a surname plus one or two characters that come up again or sit beside a title (先生, 记者), and for foreign names by the characters they're spelled with (哈利·波特). It will miss some and get some wrong: use **Mark as name** or **Not a name** in the entry, and the whole text follows. Names don't go into Lookups or flashcards.
 - **Long-press a word**, or tap ✓ in its entry, to mark it known. Its pinyin hides even when pinyin is on.
 - Looking up a known word brings its pinyin back. After lookups on three separate readings, it drops off the known list.
 - **拼** toggles pinyin. **译** switches to selection mode: tap a sentence to select it (tap again for the whole paragraph), then choose Translate from the system menu.
@@ -19,9 +21,15 @@ It's a static web app with no build step and no server code. Open it once from i
   - **Review** on the Lookups page covers words that are due, plus up to 20 that have never been quizzed.
   - Scheduling uses FSRS. Only your first answer for a word in each quiz changes its schedule.
 - **Export to Anki** (Lookups page): a text file with the fields Character (Traditional), Character (Simplified), Pinyin and English. When importing, choose your note type and check that Existing notes is set to Preserve, so notes you already have aren't changed.
-- Settings (gear): light/dark, text size, line spacing, 简/繁, underlining of multi-character words, the quiz prompt, and Export/Import. Export saves one backup file with known words, lookups, card progress, texts, folders and bookmarks. Import merges a backup into what's already on the device.
+- Settings (gear): light/dark, text size, line spacing, 简/繁, underlining of multi-character words, the quiz prompt, and Export/Import. Export saves one backup file with known words, lookups, card progress, texts, folders, bookmarks and deletions.
 
-Texts, folders, known words and card progress are stored on the device only.
+## Moving between devices
+
+Export on one device, then import that file on the other. Import merges, and the newer change wins: edits, bookmarks, reading positions, folder moves, known words and deletions all carry over. A text's title and body, bookmark, position and folder are compared separately, so moving it on one device and editing it on the other keeps both changes. To make both devices match, do it once in each direction.
+
+If the file has a text you deleted on this device, it stays deleted, and the message after importing offers Restore. Changes made before this was added (Dec. 2026) have no recorded time, so an older backup can add things but never replaces or deletes what's there.
+
+Everything is stored on the device only. Settings aren't part of the export.
 
 ## Updating
 

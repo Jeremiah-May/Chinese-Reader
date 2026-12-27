@@ -13,15 +13,17 @@ const store = {
 };
 
 const settings = Object.assign(
-  { theme: 'light', size: 22, leading: 2.2, script: 's', pinyin: true, underline: false, quizAfter: 10 },
+  { theme: 'light', size: 22, leading: 2.2, script: 's', pinyin: true, underline: false, sound: true, quizAfter: 10 },
   store.get('settings', {})
 );
-let texts = store.get('texts', []);          // [{id, title, body, created, pos}]
+let texts = store.get('texts', []);          // [{id, title, body, created, pos, folder, bm, opened,
+                                             //   names: see findNames, at: see PARTS}]
 let known = store.get('known', {});          // { simplifiedWord: { t: shakyTaps, at: timestamp } }
 let folders = store.get('folders', []);      // [{id, name, created}]
 let lookups = store.get('lookups', {});      /* { simplifiedWord: { n: count, first: ts, last: ts,
                                                 t: Traditional form if looked up that way, x: [text ids], a: exported to Anki } } */
 let cards = store.get('cards', {});          // { simplifiedWord: FSRS state }, only for words that have been quizzed
+let gone = Object.assign({ texts: {}, folders: {}, known: {} }, store.get('gone', {}));   // deletions, { id or word: timestamp }
 let session = store.get('session', null);    // { id: text id, words: [] } looked up since the last quiz
 
 const saveSettings = () => store.set('settings', settings);
@@ -30,6 +32,7 @@ const saveKnown = () => store.set('known', known);
 const saveFolders = () => store.set('folders', folders);
 const saveLookups = () => store.set('lookups', lookups);
 const saveCards = () => store.set('cards', cards);
+const saveGone = () => store.set('gone', gone);
 const saveSession = () => store.set('session', session);
 
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
@@ -41,12 +44,32 @@ const HAN = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\u3007\u{20000}-\u{2fa1f}]/
 const isHan = (ch) => HAN.test(ch);
 
 let toastTimer;
-function toast(msg) {
+function toast(msg, action, onAction) {
   const t = $('#toast');
   t.textContent = msg; t.hidden = false;
+  if (action) {
+    const b = document.createElement('button');
+    b.textContent = action;
+    b.addEventListener('click', () => { t.hidden = true; onAction(); });
+    t.append(b);
+  }
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { t.hidden = true; }, 1600);
+  toastTimer = setTimeout(() => { t.hidden = true; }, action ? 8000 : 1600);
 }
+
+/* ================= change times ================= */
+// Each part of a text records when it last changed (t.at[part]), so an import can keep the newer side
+// of each part. `kept` has no fields: it marks a deleted text that was restored.
+// `names` is merged name by name instead.
+const PARTS = { body: ['title', 'body'], folder: ['folder'], bm: ['bm'], pos: ['pos'], names: [], kept: [] };
+const touch = (t, part) => { t.at = { ...t.at, [part]: Date.now() }; };
+const changedAt = (t, part) => {
+  const at = t.at && t.at[part];
+  if (Number.isFinite(at)) return at;
+  // texts from before change times existed only know when they were last opened
+  return part === 'pos' && Number.isFinite(t.opened) ? t.opened : 0;
+};
+const lastChange = (t) => Math.max(...Object.keys(PARTS).map((part) => changedAt(t, part)));
 
 /* ================= pinyin ================= */
 const TONES = { a: 'āáǎà', e: 'ēéěè', i: 'īíǐì', o: 'ōóǒò', u: 'ūúǔù', 'ü': 'ǖǘǚǜ' };
@@ -147,7 +170,8 @@ function pick(surface) {
 
 /* ================= segmentation ================= */
 // Dynamic programming: fewest words, then fewest single characters (so 研究生命 → 研究 生命).
-function segmentHan(chars) {
+// `names` (a Map) holds the text's names, which beat ordinary words.
+function segmentHan(chars, names) {
   const n = chars.length;
   const best = new Array(n + 1);
   best[n] = { c: 0, q: 0, len: 0 };
@@ -156,9 +180,10 @@ function segmentHan(chars) {
     let b = null, s = '';
     for (let L = 1; L <= cap && i + L <= n; L++) {
       s += chars[i + L - 1];
-      if (L > 1 && !dict.index.has(s)) continue;
+      const name = names && names.has(s);
+      if (L > 1 && !name && !dict.index.has(s)) continue;
       const nx = best[i + L];
-      const c = nx.c + 1, q = nx.q + (L === 1 ? 1 : 0);
+      const c = nx.c + (name ? 0.4 : 1), q = nx.q + (L === 1 ? 1 : 0);
       if (!b || c < b.c || (c === b.c && q < b.q)) b = { c, q, len: L };
     }
     best[i] = b;
@@ -168,20 +193,162 @@ function segmentHan(chars) {
   return out;
 }
 
+/* ================= names ================= */
+// People's names aren't in the dictionary. A likely one is a surname plus one or two characters that
+// either comes up again in the text or sits beside a title (记者, 先生). Transliterated foreign names are
+// spotted by the characters they are spelled with. Mistakes are corrected per text: t.names[name] = { on, at }.
+const SURNAMES = new Set('王李张刘陈杨赵黄周吴徐孙胡朱高林何郭马罗梁宋郑谢韩唐冯于董萧肖程曹袁邓许傅沈曾彭吕苏卢蒋蔡贾丁魏薛叶阎余潘杜戴夏钟汪田任姜范方石姚谭廖邹熊金陆郝孔白崔康毛邱秦江史顾侯邵孟龙段雷钱汤尹黎易武乔贺赖龚文庞樊兰殷施陶洪翟安颜倪严牛温芦季俞章鲁葛伍韦申尤毕聂焦柳邢岳齐梅莫庄辛管祝左涂谷祁舒耿牟卜路詹关苗凌费纪靳盛童欧甄项曲游阳裴席卫查屈鲍覃霍翁隋甘景薄单包司柏宁柯阮桂闵解柴华车冉房边吉饶刁瞿戚丘古米池滕晋邬臧宫苟褚廉娄盖符奚穆燕郎冀姬屠连晏栾郁蒙喻窦迟冷卓仇艾蓝巩井仲乐虞卞封竺冼楚佟匡宗应巫鞠桑荆谌沙岑习胥蔺闫付闻邝麦'
+  .split('').concat('欧阳 司马 上官 诸葛 慕容 令狐 皇甫 尉迟 公孙 东方 独孤 南宫 夏侯 司徒 长孙 宇文 端木 西门'.split(' ')));
+// surnames that are also everyday words, so 张 in 一张桌子 isn't taken for one
+const WORDLIKE = new Set('张白黄高马金石方江史温常安单包毛钱汤严向车米古路谷段余沙花夏曾程成时田林洪康管左关苗童曲游阳查甘景薄司边解井房连宗应鲁蒙海计区都党年宫桑麦付孔陶武章项雷熊牛龙鲍冷蓝顾易申于何周任许全从施翁屈平尚强'.split(''));
+const TITLES = new Set('先生 女士 小姐 太太 夫人 老师 教授 医生 大夫 博士 同志 主席 副主席 总理 副总理 总统 副总统 部长 副部长 省长 市长 副市长 县长 区长 镇长 村长 书记 副书记 局长 处长 科长 主任 副主任 经理 总经理 总裁 董事长 院长 校长 会长 所长 厂长 将军 司令 队长 警官 律师 师傅 秘书长 委员长 首相 外长 大使 发言人 记者 作家 导演 演员 教练 选手 学者 专家 诗人 画家 歌手 工程师 研究员 编辑'.split(' '));
+// characters that hardly ever belong to a given name
+const NOT_GIVEN = new Set('的了是在也就都不我你您他她它们这那说道问答笑想看听走去到把被对向从跟与及又还却则便让给着过吗呢吧啊其或将已曾会能要可没上下里后很太更最每各个只此何以于因所而且但如若等再才刚只很位名点些种件条次两二四五六七八九十几多少今做叫喊指称即先由写教当用见拿站坐出进回打谈表前内外元吨桶亩株张升担棵辆余杯区县乡镇厂局队协联团届声好堤淮');
+const TRANSLIT = new Set('阿埃艾爱安昂奥巴白拜班邦保鲍贝本比彼毕宾波伯勃博布查茨达大戴丹当道德登邓迪蒂丁顿多厄恩尔法范菲费芬丰佛弗夫福盖甘冈高戈哥格根古瓜哈海汉豪赫黑亨洪胡华怀惠霍基吉加贾简杰金卡凯坎康考柯科可克肯库夸昆拉莱赖兰朗劳勒雷黎里理利莉连廉列琳林龙隆卢鲁路伦罗洛马玛迈麦曼芒毛梅门蒙米密缅明摩莫默姆木穆拿娜纳乃南内尼涅宁纽努诺欧帕潘庞培佩彭皮普奇齐契恰乔切琼丘让热仁日荣茹儒瑞若撒萨塞赛桑瑟森沙山舍圣什施史舒斯丝松苏索塔泰坦汤唐陶特腾提蒂廷图托脱瓦万旺威韦维魏温文沃乌伍西希锡夏香肖谢辛欣修休叙雅亚扬耶叶伊依易因英尤于约宰泽詹珍朱兹佐翰逊何买捷梭萝蕾妮薇莎黛玲娅雪莲珊露丽敦蓬娃茜芭洁婕地敏');
+const DOT = /[·•・‧]/;
+
+const simple = (w) => { const e = pick(w); return e ? e.s : w; };
+const isTitle = (w) => !!w && TITLES.has(simple(w));
+// famous people do have entries, recognizable by their dates: "Mao Zedong (1893-1976), leader of ..."
+const isPerson = (e) => !!e && /^[A-Z]/.test(e.p) && (DOT.test(e.s) || /^[^/(]*(\([^()\d]*\) ?)?\((c\.|ca\.)? ?\d{3,4}( BC)? ?[-–]/.test(e.d) && !/dynast|\bwar\b|\bera\b|period|republic|kingdom|empire|rebellion|province|movement|emperor's reign|treaty|reign name|incident|campaign/i.test(e.d.split('/')[0]));
+
+// Han runs of a paragraph, as [start, end]. A dot between Han characters stays inside its run.
+function hanRuns(chars) {
+  const runs = [];
+  for (let i = 0; i < chars.length; i++) {
+    if (!isHan(chars[i])) continue;
+    const a = i;
+    while (i < chars.length && (isHan(chars[i]) || (DOT.test(chars[i]) && i + 1 < chars.length && isHan(chars[i + 1])))) i++;
+    runs.push([a, i]);
+  }
+  return runs;
+}
+
+// Returns a Map whose keys are the names as written in the text.
+function findNames(body, marks) {
+  const names = new Map();
+  const seen = new Map();      // candidate → { n: times seen, firm: times it clearly ended there, sure: beside a title }
+  const foreign = new Map();
+  const note = (map, w, sure, firm) => {
+    const c = map.get(w) || { n: 0, firm: 0, sure: false };
+    c.n++; if (firm) c.firm++; if (sure) c.sure = true;
+    map.set(w, c);
+  };
+  const single = (w) => !!w && isHan(w) && Array.from(w).length === 1;
+  const given = (w) => single(w) && !NOT_GIVEN.has(simple(w));
+  const spells = (w) => !!w && Array.from(w).every((c) => TRANSLIT.has(simple(c)));
+
+  for (const para of body.split(/\n+/)) {
+    const chars = Array.from(para);
+    for (const [a, z] of hanRuns(chars)) {
+      const run = chars.slice(a, z);
+      const toks = segmentHan(run);
+      let pos = 0;       // of toks[i] in the run
+      let skip = 0;      // end of the last foreign name
+      const titleAt = (k) => [4, 3, 2].some((n) => isTitle(run.slice(k, k + n).join('')));
+      for (let i = 0; i < toks.length; pos += Array.from(toks[i]).length, i++) {
+        // foreign names, by the characters they are spelled with: 哈利·波特, 泽连斯基
+        const dot = DOT.test(toks[i + 1] || '');
+        if (spells(toks[i]) && (dot || (single(toks[i]) && !spells(toks[i - 1])))) {
+          let from = pos, to = pos, loose = 0;
+          if (dot) for (let k = i - 1; spells(toks[k]) && pos - from < 5; k--) from -= Array.from(toks[k]).length;
+          while (to < run.length && (spells(run[to]) || (DOT.test(run[to]) && spells(run[to + 1])))) to++;
+          for (let k = i; single(toks[k]) && spells(toks[k]); k++) loose++;
+          const w = run.slice(from, to).join('');
+          if (DOT.test(w)) {
+            names.set(w, 1);
+            for (const part of w.split(DOT)) if (Array.from(part).length > 1 && !dict.index.has(part)) names.set(part, 1);
+          } else if (loose >= 3) note(foreign, w, isTitle(toks[i - 1]) || titleAt(to));
+          if (DOT.test(w) || loose >= 3) skip = to;
+        }
+        if (pos < skip) continue;
+
+        let [s, x, y] = [toks[i], toks[i + 1], toks[i + 2]];
+        const before = isTitle(toks[i - 1]);
+        const after = (w) => titleAt(pos + Array.from(w).length);
+        if (!SURNAMES.has(simple(s))) {
+          // 李铁映 starts with 李铁, a person the dictionary does know
+          const [c, d] = Array.from(s);
+          if (Array.from(s).length === 2 && SURNAMES.has(simple(c)) && isPerson(pick(s)) && given(x)) note(seen, c + d + x, after(s + x) || before, true);
+          continue;
+        }
+        if (given(x)) {
+          const long = given(y);
+          if (!dict.index.has(s + x)) note(seen, s + x, after(s + x) || (before && !long), !long);
+          if (long) note(seen, s + x + y, after(s + x + y) || before, true);
+        } else if (x && Array.from(x).length === 2 && !isTitle(x) && !Array.from(x).some((c) => NOT_GIVEN.has(simple(c)))) {
+          // 王建国: the given name is itself a word, so it takes more to be sure
+          const sure = before || after(s + x);
+          if (sure || !WORDLIKE.has(simple(s))) note(seen, s + x, sure, false);
+        }
+      }
+    }
+  }
+  const ok = (c) => c.sure || (c.n > 1 && c.firm > 0) || c.n > 2;
+  for (const [w, c] of foreign) if (ok({ ...c, firm: 1 })) names.set(w, 1);
+  // longest first; a shorter name counts only where it isn't the start of a longer one
+  for (const [w, c] of [...seen].sort((p, q) => q[0].length - p[0].length)) {
+    if (!ok(c)) continue;
+    const ch = Array.from(w);
+    const shorter = seen.get(ch.slice(0, -1).join(''));
+    if (shorter && !c.sure && c.n * 2 <= shorter.n) continue;
+    names.set(w, 1);
+    if (shorter) shorter.n -= c.n;
+    // 王小明 is often just 小明 later on
+    const first = ch.slice(1).join('');
+    if (ch.length === 3 && !SURNAMES.has(simple(ch[0] + ch[1])) && !dict.index.has(first)) names.set(first, 1);
+  }
+  for (const w in marks || {}) if (marks[w].on) names.set(w, 1); else names.delete(w);
+  return names;
+}
+
+let nameCache = {};
+function namesIn(t) {
+  const marks = JSON.stringify(t.names || {});
+  if (nameCache.body !== t.body || nameCache.marks !== marks) nameCache = { body: t.body, marks, names: findNames(t.body, t.names) };
+  return nameCache.names;
+}
+
+// How a name is written and read: the surname's own reading (单 is Shàn), then the given name as one word.
+function nameInfo(surface) {
+  const chars = Array.from(surface);
+  const asSurname = (w) => lookup(w).find((e) => /(^|\/)surname /.test(e.d));
+  const lead = chars.length > 2 && asSurname(chars[0] + chars[1]) ? 2 : chars.length < 5 && SURNAMES.has(simple(chars[0])) && asSurname(chars[0]) ? 1 : 0;
+  const syl = [];
+  let s = '', t = '';
+  const put = (w, e) => { s += e ? e.s : w; t += e ? e.t : w; syl.push(...(e ? e.p.toLowerCase().split(' ') : [''])); };
+  if (lead) { const w = chars.slice(0, lead).join(''); put(w, asSurname(w)); }
+  const rest = chars.slice(lead).join('');
+  const word = pick(rest);
+  if (lead && word && word.p.split(' ').length === chars.length - lead) put(rest, word);
+  else for (const c of chars.slice(lead)) put(c, isHan(c) ? pick(c) : null);
+  let py = '';
+  const marked = syl.map((p, i) => {   // each character's pinyin, with capitals
+    if (!p) { py += chars[i]; return ''; }
+    const start = i === 0 || i === lead || !syl[i - 1];
+    let one = syllable(p);
+    if (start) one = one[0].toUpperCase() + one.slice(1);
+    py += (start ? (i && i === lead ? ' ' : '') : /^[aoe]/.test(p) ? "'" : '') + one;
+    return one;
+  });
+  return { s, t, marked, py };
+}
+
 const SENT_END = /[。！？!?；;…]/;
 const CLOSERS = /[”’」』）)》〉"'】]/;
 
-// Returns paragraphs → sentences → tokens ({w: surface} or {p: plain text})
-function parse(body) {
+// Returns paragraphs → sentences → tokens ({w: surface, n: it's a name} or {p: plain text})
+function parse(body, names) {
   const paras = body.replace(/\r\n?/g, '\n').split(/\n+/).map((l) => l.trim()).filter(Boolean);
   return paras.map((para) => {
     const chars = Array.from(para);
     const tokens = [];
+    const runs = new Map(hanRuns(chars));
     let i = 0;
     while (i < chars.length) {
-      if (isHan(chars[i])) {
-        let j = i; while (j < chars.length && isHan(chars[j])) j++;
-        for (const w of segmentHan(chars.slice(i, j))) tokens.push({ w });
+      if (runs.has(i)) {
+        const j = runs.get(i);
+        for (const w of segmentHan(chars.slice(i, j), names)) tokens.push(!isHan(w) ? { p: w } : names && names.has(w) ? { w, n: true } : { w });
         i = j;
       } else {
         let j = i;
@@ -215,10 +382,63 @@ function formFor(entry, surface, script) {
 }
 const keyOf = (entry, surface) => (entry ? entry.s : surface);
 
+/* ================= audio ================= */
+// The device's own Mandarin voice. The voice has to be named: with only a language, a phone whose Siri or
+// Spoken Content is set to Cantonese may use that instead (and some iOS versions do even so).
+function mandarinVoice() {
+  const score = (v) => {
+    const lang = v.lang.replace(/_/g, '-');
+    if (!/^(zh|cmn)\b/i.test(lang) || /HK|MO|yue/i.test(lang)) return 0;
+    return (/CN|Hans/i.test(lang) || /^(zh|cmn)$/i.test(lang) ? 100 : 50) +
+      (/eloquence/i.test(v.voiceURI) || /^(Eddy|Flo|Grandma|Grandpa|Reed|Rocko|Sandy|Shelley)\b/.test(v.name) ? 0 : 20) +   // robotic
+      (v.localService ? 10 : 0) + (/premium|enhanced/i.test(v.voiceURI + v.name) ? 5 : 0);
+  };
+  return speechSynthesis.getVoices().map((v) => [score(v), v]).filter(([n]) => n).sort((a, b) => b[0] - a[0]).map(([, v]) => v)[0];
+}
+if (window.speechSynthesis) speechSynthesis.getVoices();   // some browsers load the list only once asked
+
+let utterance = null;   // held so it isn't garbage-collected mid-word
+function say(text) {
+  if (!window.speechSynthesis || !text) return;
+  if (speechSynthesis.speaking || speechSynthesis.pending) speechSynthesis.cancel();
+  utterance = new SpeechSynthesisUtterance(text);
+  const voice = mandarinVoice();
+  if (voice) utterance.voice = voice;
+  utterance.lang = voice ? voice.lang : 'zh-CN';
+  utterance.rate = 0.9;
+  speechSynthesis.speak(utterance);
+}
+
+// A voice can't know which reading of a lone character is meant (得 dé, de or děi), so it is given a common
+// character that has only the reading on the card.
+let soundalikes = null;
+const readings = (c) => new Set(lookup(c).map((e) => e.p.toLowerCase()));
+function sayable(e) {
+  if (Array.from(e.s).length > 1 || readings(e.s).size < 2) return e.s;
+  if (!soundalikes) {
+    const uses = new Map();
+    for (const x of dict.entries) if (x.s.length > 1) for (const c of x.s) uses.set(c, (uses.get(c) || 0) + 1);
+    soundalikes = new Map([['de5', '的']]);
+    for (const [c, n] of [...uses].sort((a, b) => b[1] - a[1])) {
+      if (n < 5) break;
+      const r = isHan(c) ? [...readings(c)] : [];
+      if (r.length === 1 && !soundalikes.has(r[0])) soundalikes.set(r[0], c);
+    }
+  }
+  return soundalikes.get(e.p.toLowerCase()) || e.s;
+}
+
 /* ================= reader rendering ================= */
 const textEl = $('#text');
 let current = null;     // the open text record
 let sessionTapped = new Set();
+
+function renderName(surface) {
+  const info = nameInfo(surface);
+  const chars = Array.from(settings.script === 't' ? info.t : info.s);
+  return `<span class="w multi${known[info.s] ? ' known' : ''}" data-s="${esc(surface)}" data-k="${esc(info.s)}" data-n>` + chars.map((c, i) =>
+    `<ruby><span class="c" data-c="${i}">${esc(c)}</span><rt>${esc(info.marked[i])}</rt></ruby>`).join('') + '</span>';
+}
 
 function renderWord(surface) {
   const e = pick(surface);
@@ -231,7 +451,7 @@ function renderWord(surface) {
   const syl = e.p.split(' ');
   if (syl.length === chars.length) {
     return `<span${attrs}>` + chars.map((c, i) =>
-      `<ruby><span class="c" data-c="${i}">${esc(c)}</span><rt>${esc(syllable(syl[i]))}</rt></ruby>`).join('') + '</span>';
+      `<ruby><span class="c" data-c="${i}">${esc(c)}</span><rt>${DOT.test(c) ? '' : esc(syllable(syl[i]))}</rt></ruby>`).join('') + '</span>';
   }
   return `<span${attrs}><ruby>` + chars.map((c, i) => `<span class="c" data-c="${i}">${esc(c)}</span>`).join('') +
     `<rt>${esc(pinyin(e.p))}</rt></ruby></span>`;
@@ -246,10 +466,10 @@ function renderText() {
     textEl.lang = settings.script === 't' ? 'zh-Hant' : 'zh-Hans';
     return;
   }
-  const paras = parse(current.body);
+  const paras = parse(current.body, namesIn(current));
   const html = paras.map((sents, pi) => '<p data-p="' + pi + '"' + (current.bm === pi ? ' class="marked"' : '') + '>' +
     '<span class="bm" role="button" aria-label="Bookmark"><svg><use href="#i-bookmark"/></svg></span>' + sents.map((toks) =>
-    '<span class="s">' + toks.map((t) => (t.w ? renderWord(t.w) : esc(t.p))).join('') + '</span>'
+    '<span class="s">' + toks.map((t) => (t.n ? renderName(t.w) : t.w ? renderWord(t.w) : esc(t.p))).join('') + '</span>'
   ).join('') + '</p>').join('');
   textEl.innerHTML = html;
   textEl.lang = settings.script === 't' ? 'zh-Hant' : 'zh-Hans';
@@ -360,9 +580,10 @@ function renderLibrary() {
     const del = iconBtn('del', 'i-x', 'Delete folder');
     // deleting a folder keeps its texts; they move back to the top level
     armButton(del, () => {
-      texts.forEach((t) => { if (t.folder === f.id) t.folder = null; });
+      texts.forEach((t) => { if (t.folder === f.id) { t.folder = null; touch(t, 'folder'); } });
       folders = folders.filter((x) => x.id !== f.id);
-      saveFolders(); saveTexts(); renderLibrary();
+      gone.folders[f.id] = Date.now();
+      saveFolders(); saveTexts(); saveGone(); renderLibrary();
     });
     li.append(open, del);
     list.append(li);
@@ -384,7 +605,11 @@ function renderLibrary() {
     mv.addEventListener('click', (ev) => { ev.stopPropagation(); openMover(t); });
     li.append(mv);
     const del = iconBtn('del', 'i-x', 'Delete');
-    armButton(del, () => { texts = texts.filter((x) => x.id !== t.id); saveTexts(); renderLibrary(); });
+    armButton(del, () => {
+      texts = texts.filter((x) => x.id !== t.id);
+      gone.texts[t.id] = Date.now();
+      saveTexts(); saveGone(); renderLibrary();
+    });
     li.append(del);
     list.append(li);
   }
@@ -429,7 +654,10 @@ function openMover(t) {
     b.innerHTML = `<svg><use href="#${f.id ? 'i-folder' : 'i-x'}"/></svg>`;
     b.append(f.name);
     if (folderOf(t) === f.id) b.className = 'cur';
-    b.addEventListener('click', () => { t.folder = f.id; saveTexts(); closeMover(); renderLibrary(); });
+    b.addEventListener('click', () => {
+      if (folderOf(t) !== f.id) { t.folder = f.id; touch(t, 'folder'); saveTexts(); }
+      closeMover(); renderLibrary();
+    });
     box.append(b);
   }
   box.hidden = false;
@@ -464,9 +692,15 @@ function restorePosition() {
 function toggleBookmark(p) {
   const i = +p.dataset.p;
   current.bm = current.bm === i ? null : i;
+  touch(current, 'bm');
   saveTexts();
   textEl.querySelectorAll('p.marked').forEach((x) => x.classList.remove('marked'));
   if (current.bm != null) p.classList.add('marked');
+}
+
+// a shorter body may no longer have the bookmarked paragraph
+function fitBookmark(t) {
+  if (t.bm != null && t.bm >= t.body.split(/[\r\n]+/).filter((l) => l.trim()).length) t.bm = null;
 }
 
 let editingId = null;
@@ -503,11 +737,11 @@ function saveCompose() {
   const old = editingId && texts.find((x) => x.id === editingId);
   editingId = null;
   if (old) {
-    if (old.body !== body) {
-      const paras = body.split(/\n+/).filter((l) => l.trim()).length;
-      if (old.bm != null && old.bm >= paras) old.bm = null;
+    if (old.title !== title || old.body !== body) {
+      old.title = title; old.body = body;
+      touch(old, 'body');
+      fitBookmark(old);
     }
-    old.title = title; old.body = body;
     saveTexts(); renderLibrary(); openText(old.id);
     return;
   }
@@ -519,7 +753,7 @@ function saveCompose() {
 
 /* ================= sheet / lookup ================= */
 const sheet = $('#sheet');
-let tap = null; // { el, surface, idx, levels:[{start,len,s}], li }
+let tap = null; // { el, surface, idx, levels:[{start,len,s}], li, name: it's a name in this text }
 
 function levelsFor(surface, idx) {
   const chars = Array.from(surface);
@@ -530,7 +764,7 @@ function levelsFor(surface, idx) {
     for (let b = a + 1; b <= chars.length; b++) {
       if (b - a === chars.length) continue;
       const s = chars.slice(a, b).join('');
-      if (b - a > 1 && !dict.index.has(s)) continue;
+      if (b - a > 1 ? !dict.index.has(s) : !isHan(s)) continue;
       if (seen.has(s)) continue;
       seen.add(s);
       subs.push({ start: a, len: b - a, s, has: a <= idx && idx < b });
@@ -549,7 +783,7 @@ function openWord(el, idx) {
     tap.li = cands.length ? cands[0] : 0;
   } else {
     clearHighlight();
-    tap = { el, surface, idx, levels: levelsFor(surface, idx), li: 0, counted: new Set() };
+    tap = { el, surface, idx, levels: levelsFor(surface, idx), li: 0, counted: new Set(), name: 'n' in el.dataset };
     countTap(el);
   }
   renderSheet();
@@ -563,8 +797,9 @@ function openEntry(word) {
 }
 
 // every lookup is counted once per opened entry, for the word and any part of it you step down to
+// names, and the characters inside them, aren't vocabulary
 function countLookup(word) {
-  if (!tap || tap.noCount || tap.counted.has(word)) return;
+  if (!tap || tap.noCount || tap.name || isPerson(pick(tap.surface)) || tap.counted.has(word)) return;
   tap.counted.add(word);
   const e = pick(word);
   const k = e ? keyOf(e, word) : word;
@@ -582,6 +817,11 @@ function countLookup(word) {
   noteSessionWord(k);
 }
 
+function forget(k) {
+  delete known[k];
+  gone.known[k] = Date.now(); saveGone();
+}
+
 function countTap(el) {
   const k = el.dataset.k;
   if (!k || !known[k]) return;
@@ -590,7 +830,7 @@ function countTap(el) {
   if (sessionTapped.has(k)) return;
   sessionTapped.add(k);
   known[k].t = (known[k].t || 0) + 1;
-  if (known[k].t >= 3) { delete known[k]; refreshKnown(k); }
+  if (known[k].t >= 3) { forget(k); refreshKnown(k); }
   saveKnown();
 }
 
@@ -615,9 +855,19 @@ function fmtDef(d, script) {
   return out.replace(/([\u3400-\u9fff]+)\|([\u3400-\u9fff]+)/g, (_, t, s) => (script === 't' ? t : s));
 }
 
-function renderSheet() {
+// the name being shown, if the sheet is on a whole name rather than a part of it
+const shownName = () => (tap.name && tap.li === 0 ? nameInfo(tap.surface) : null);
+
+function saySheet() {
+  const lv = tap.levels[tap.li];
+  const name = shownName(), e = pick(lv.s);
+  say(name ? name.s : e ? sayable(e) : lv.s);
+}
+
+function renderSheet(quiet) {
   const lv = tap.levels[tap.li];
   countLookup(lv.s);
+  if (settings.sound && !quiet) saySheet();
   clearHighlight();
   if (tap.el) tap.el.querySelectorAll('.c').forEach((c) => {
     const i = +c.dataset.c;
@@ -636,12 +886,14 @@ function renderSheet() {
   const body = $('#sheet-body');
   const zhLang = script === 't' ? 'zh-Hant' : 'zh-Hans';
   const altLang = script === 't' ? 'zh-Hans' : 'zh-Hant';
-  const head = best ? formFor(best, lv.s, script) : lv.s;
+  const name = shownName();
+  const head = name ? (script === 't' ? name.t : name.s) : best ? formFor(best, lv.s, script) : lv.s;
   // the other script's form(s), e.g. 发 → 發 / 髮
-  const alts = [...new Set(ordered.map((e) => (script === 't' ? e.s : e.t)))].filter((a) => a !== head);
-  let html = `<div class="hw"><span class="zh" lang="${zhLang}">${esc(head)}</span>` +
+  const alts = [...new Set((name ? [name] : ordered).map((e) => (script === 't' ? e.s : e.t)))].filter((a) => a !== head);
+  let html = `<div class="hw"><button class="zh" lang="${zhLang}">${esc(head)}</button>` +
     (alts.length ? `<span class="zh alt" lang="${altLang}">(${alts.map(esc).join(' / ')})</span>` : '') + '</div>';
-  if (!ordered.length) html += '<div class="none">—</div>';
+  if (name) html += `<div class="entry"><div class="py">${esc(name.py)}</div><div class="none">Name</div></div>`;
+  else if (!ordered.length) html += '<div class="none">—</div>';
   html += ordered.slice(0, 8).map((e) => {
     const defs = e.d.split('/');
     return `<div class="entry"><div class="py">${esc(pinyin(e.p))}</div>` +
@@ -657,20 +909,94 @@ function renderSheet() {
       const b = document.createElement('button');
       const e = pick(l.s);
       b.lang = zhLang;
-      b.textContent = formFor(e, l.s, script);
+      b.textContent = i === 0 && tap.name ? nameInfo(l.s)[script] : formFor(e, l.s, script);
       if (i === tap.li) b.className = 'cur';
       b.addEventListener('click', () => { tap.li = i; renderSheet(); });
       lvBox.append(b);
     });
   }
 
+  renderNameTools(false);
   updateKnownBtn();
   sheet.hidden = false;
   $('#sheet-inner').scrollTop = 0;
   if (tap.el) ensureVisible(tap.el);
 }
 
+$('#sheet-body').addEventListener('click', (ev) => { if (ev.target.closest('.hw button')) saySheet(); });
+
+/* ---------- correcting names ---------- */
+// Marking a name asks how far it runs, since an unrecognized one is split into loose characters.
+function renderNameTools(choosing) {
+  const box = $('#sheet-name');
+  box.innerHTML = '';
+  if (!tap.el || tap.li !== 0) return;
+  const add = (label, fn, zh) => {
+    const b = document.createElement('button');
+    b.textContent = label;
+    if (zh) { b.className = 'pick'; b.lang = settings.script === 't' ? 'zh-Hant' : 'zh-Hans'; }
+    b.addEventListener('click', fn);
+    box.append(b);
+  };
+  if (tap.name) { add('Not a name', () => markName(tap.surface, 0)); return; }
+  const options = nameOptions();
+  if (!options.length) return;
+  if (!choosing) { add('Mark as name', () => renderNameTools(true)); return; }
+  const label = document.createElement('span');
+  label.textContent = 'Which part?';
+  box.append(label);
+  for (const w of options) add(nameInfo(w)[settings.script], () => markName(w, 1), true);
+  $('#sheet-inner').scrollTop = $('#sheet-inner').scrollHeight;
+}
+
+// the tapped word plus what follows it, two characters or more
+function nameOptions() {
+  let s = tap.surface;
+  for (let n = tap.el.nextSibling; n && Array.from(s).length < 12; n = n.nextSibling) {
+    const next = n.nodeType === 3 ? n.data : n.dataset.s;
+    if (!isHan(next) && !(DOT.test(next) && Array.from(next).length === 1)) break;
+    s += next;
+  }
+  const chars = Array.from(s);
+  // a dotted foreign name can run long; otherwise four characters is plenty
+  const max = chars.some((c) => DOT.test(c)) ? 10 : 4;
+  const out = [];
+  for (let n = 2; n <= Math.min(max, chars.length); n++) if (isHan(chars[n - 1])) out.push(chars.slice(0, n).join(''));
+  return out;
+}
+
+function markName(word, on) {
+  // the lookup that led here was of a piece of the name, not of a word
+  if (on) for (const w of tap.counted) {
+    const k = keyOf(pick(w), w);
+    if (!lookups[k]) continue;
+    if (--lookups[k].n < 1) delete lookups[k];
+    if (session) session.words = session.words.filter((x) => x !== k || lookups[k]);
+    saveLookups(); saveSession(); updateQuizBar();
+  }
+  const p = tap.el.closest('p');
+  const offsetOf = (el) => { let n = 0; for (const c of p.querySelectorAll('.w')) { if (c === el) break; n += c.dataset.s.length; } return n; };
+  const at = offsetOf(tap.el), pi = p.dataset.p, y = scrollY;
+  current.names = { ...current.names, [word]: { on, at: Date.now() } };
+  touch(current, 'names');
+  saveTexts();
+  closeSheet();
+  renderText();
+  window.scrollTo(0, y);
+  // show the result in place, without counting or saying it again
+  let n = 0;
+  for (const el of textEl.querySelectorAll(`p[data-p="${pi}"] .w`)) {
+    if (n + el.dataset.s.length > at) {
+      tap = { el, surface: el.dataset.s, idx: 0, levels: levelsFor(el.dataset.s, 0), li: 0, counted: new Set(), name: 'n' in el.dataset, noCount: true };
+      renderSheet(true);
+      break;
+    }
+    n += el.dataset.s.length;
+  }
+}
+
 function levelKey() {
+  if (shownName()) return shownName().s;
   const lv = tap.levels[tap.li];
   const e = pick(lv.s);
   return e ? keyOf(e, lv.s) : null;
@@ -687,7 +1013,7 @@ function updateKnownBtn() {
 
 function toggleKnown(k) {
   if (!k) return;
-  if (known[k]) delete known[k];
+  if (known[k]) forget(k);
   else known[k] = { t: 0, at: Date.now() };
   saveKnown();
   refreshKnown(k);
@@ -788,6 +1114,7 @@ function applySettings() {
   document.querySelectorAll('#settings [data-theme]').forEach((b) => b.classList.toggle('on', b.dataset.theme === settings.theme));
   document.querySelectorAll('#settings [data-script]').forEach((b) => b.classList.toggle('on', b.dataset.script === settings.script));
   $('#s-underline').setAttribute('aria-checked', String(!!settings.underline));
+  $('#s-sound').setAttribute('aria-checked', String(!!settings.sound));
   textEl.classList.toggle('ul', !!settings.underline);
   $('#s-size').value = settings.size;
   $('#s-leading').value = settings.leading;
@@ -815,6 +1142,7 @@ document.querySelectorAll('#settings [data-script]').forEach((b) => b.addEventLi
   if (view === 'reader') { const y = scrollY; closeSheet(); renderText(); window.scrollTo(0, y); }
 }));
 $('#s-underline').addEventListener('click', () => { settings.underline = !settings.underline; saveSettings(); applySettings(); });
+$('#s-sound').addEventListener('click', () => { settings.sound = !settings.sound; saveSettings(); applySettings(); });
 $('#s-size').addEventListener('input', (e) => { settings.size = +e.target.value; applySettings(); });
 $('#s-leading').addEventListener('input', (e) => { settings.leading = +e.target.value; applySettings(); });
 $('#s-size').addEventListener('change', saveSettings);
@@ -837,7 +1165,7 @@ async function saveFile(text, name, type) {
   return true;
 }
 $('#btn-export').addEventListener('click', () => {
-  const data = JSON.stringify({ app: 'chinese-reader', version: 4, exported: new Date().toISOString(), known, folders, texts, lookups, cards });
+  const data = JSON.stringify({ app: 'chinese-reader', version: 5, exported: new Date().toISOString(), known, folders, texts, lookups, cards, gone });
   const name = 'reader-backup-' + new Date().toISOString().slice(0, 10) + '.json';
   saveFile(data, name, 'application/json');
 });
@@ -846,46 +1174,118 @@ $('#import-file').addEventListener('change', async (e) => {
   const f = e.target.files[0];
   e.target.value = '';
   if (!f) return;
-  try {
-    const data = JSON.parse(await f.text());
-    // merges: nothing already on this device is overwritten
-    const incoming = data.known || (data.texts ? {} : data);
-    let words = 0, added = 0;
-    for (const k in incoming) {
-      if (!k || known[k]) continue;
-      known[k] = { t: 0, at: Date.now(), ...(typeof incoming[k] === 'object' ? incoming[k] : {}) };
-      words++;
-    }
-    for (const fo of Array.isArray(data.folders) ? data.folders : []) {
-      if (fo && fo.id && fo.name && !folders.some((x) => x.id === fo.id)) folders.push(fo);
-    }
-    for (const t of Array.isArray(data.texts) ? data.texts : []) {
-      if (t && t.id && typeof t.body === 'string' && !texts.some((x) => x.id === t.id)) { texts.push(t); added++; }
-    }
-    if (data.lookups && typeof data.lookups === 'object') {
-      for (const k in data.lookups) {
-        const a = lookups[k], b = data.lookups[k];
-        if (!b || typeof b.n !== 'number') continue;
-        // keep the higher count when both devices have one
-        const x = [...new Set([...((a && a.x) || []), ...(Array.isArray(b.x) ? b.x : [])])];
-        if (!a || b.n > a.n) lookups[k] = { ...a, ...b, first: Math.min(b.first || Date.now(), (a && a.first) || Infinity) };
-        if (x.length) lookups[k].x = x;
-      }
-      saveLookups();
-    }
-    if (data.cards && typeof data.cards === 'object') {
-      for (const k in data.cards) {
-        const b = data.cards[k];
-        // keep whichever device reviewed the word last
-        if (validCard(b) && (!cards[k] || b.last > cards[k].last)) cards[k] = b;
-      }
-      saveCards();
-    }
-    saveKnown(); saveFolders(); saveTexts(); updateKnownCount();
-    if (view === 'reader') renderText(); else if (view === 'vocab') renderVocab(); else renderLibrary();
-    toast(`${words.toLocaleString()} words · ${added} texts added`);
-  } catch (err) { toast('Could not read that file'); }
+  let data;
+  try { data = JSON.parse(await f.text()); } catch (err) { /* reported below */ }
+  if (!data || typeof data !== 'object') { toast('Could not read that file'); return; }
+  const n = mergeBackup(data);
+  refreshAfterImport();
+  const parts = [[n.words, 'words added'], [n.added, 'texts added'], [n.updated, 'texts updated'], [n.removed, 'texts deleted']]
+    .filter(([c]) => c).map(([c, label]) => `${c.toLocaleString()} ${c === 1 ? label.replace('s ', ' ') : label}`);
+  const msg = parts.join(' · ') || 'Import done';
+  if (!n.skipped.length) { toast(msg); return; }
+  // the file still has texts that were deleted here: usually right to leave out, but it may be a restore
+  toast(`${parts.length ? msg + ' · ' : ''}${n.skipped.length} previously deleted`, 'Restore', () => {
+    for (const t of n.skipped) if (!texts.some((x) => x.id === t.id)) { touch(t, 'kept'); texts.push(t); }
+    saveTexts(); refreshAfterImport();
+  });
 });
+
+const obj = (x) => (x && typeof x === 'object' && !Array.isArray(x) ? x : {});
+const list = (x) => (Array.isArray(x) ? x : []);
+
+// Merges a backup into this device. Whichever side changed something last wins, deletions included.
+// Backups from before change times existed can add things, but never replace or delete anything newer.
+function mergeBackup(data) {
+  const n = { words: 0, added: 0, updated: 0, removed: 0, skipped: [] };
+  for (const kind of ['texts', 'folders', 'known']) {
+    const theirs = obj(obj(data.gone)[kind]);
+    for (const k in theirs) if (Number.isFinite(theirs[k])) gone[kind][k] = Math.max(theirs[k], gone[kind][k] || 0);
+  }
+
+  // the oldest backups are just the known words
+  const incoming = obj(data.known || (data.texts ? {} : data));
+  for (const k in incoming) {
+    if (!k) continue;
+    const b = { t: 0, at: 0, ...obj(incoming[k]) }, a = known[k];
+    if (a ? b.at > (a.at || 0) : !(gone.known[k] >= b.at)) { if (!a) n.words++; known[k] = b; }
+    else if (a && b.at === (a.at || 0)) a.t = Math.max(a.t || 0, b.t || 0);
+  }
+  for (const k in known) if (gone.known[k] > (known[k].at || 0)) delete known[k];
+
+  for (const fo of list(data.folders)) {
+    if (fo && fo.id && fo.name && !gone.folders[fo.id] && !folders.some((x) => x.id === fo.id)) folders.push(fo);
+  }
+  folders = folders.filter((f) => !gone.folders[f.id]);
+
+  const isGone = (t) => gone.texts[t.id] > lastChange(t);
+  for (const b of list(data.texts)) {
+    if (!b || !b.id || typeof b.body !== 'string') continue;
+    b.title = String(b.title || '');
+    const a = texts.find((x) => x.id === b.id);
+    if (!a) {
+      if (isGone(b)) n.skipped.push(b);
+      else { texts.push(b); n.added++; }
+      continue;
+    }
+    let changed = false;
+    for (const part in PARTS) {
+      const when = changedAt(b, part);
+      if (when <= changedAt(a, part)) continue;
+      for (const f of PARTS[part]) {
+        if ((a[f] == null ? null : a[f]) === (b[f] == null ? null : b[f])) continue;
+        a[f] = b[f]; changed = true;
+      }
+      a.at = { ...a.at, [part]: when };
+    }
+    for (const w in obj(b.names)) {
+      const theirs = obj(b.names[w]), mine = a.names && a.names[w];
+      if (!Number.isFinite(theirs.at) || (mine && mine.at >= theirs.at)) continue;
+      a.names = { ...a.names, [w]: { on: theirs.on ? 1 : 0, at: theirs.at } };
+      changed = true;
+    }
+    a.opened = Math.max(a.opened || 0, b.opened || 0) || undefined;
+    fitBookmark(a);
+    if (changed && !isGone(a)) n.updated++;
+  }
+  const before = texts.length;
+  texts = texts.filter((t) => !isGone(t));
+  n.removed = before - texts.length;
+
+  const seen = obj(data.lookups);
+  for (const k in seen) {
+    const a = lookups[k], b = seen[k];
+    if (!b || typeof b.n !== 'number') continue;
+    // keep the higher count when both devices have one
+    const r = !a || b.n > a.n ? { ...a, ...b } : { ...b, ...a };
+    r.first = Math.min(b.first || Date.now(), (a && a.first) || Infinity);
+    r.last = Math.max(b.last || 0, (a && a.last) || 0);
+    const x = [...new Set([...((a && a.x) || []), ...list(b.x)])];
+    if (x.length) r.x = x;
+    lookups[k] = r;
+  }
+  const theirCards = obj(data.cards);
+  for (const k in theirCards) {
+    const b = theirCards[k];
+    // keep whichever device reviewed the word last
+    if (validCard(b) && (!cards[k] || b.last > cards[k].last)) cards[k] = b;
+  }
+  saveGone(); saveKnown(); saveFolders(); saveTexts(); saveLookups(); saveCards();
+  return n;
+}
+
+function refreshAfterImport() {
+  updateKnownCount();
+  renderLibrary();
+  if (current && !texts.includes(current)) {   // the open text was deleted on the other device
+    current = null; vocabReturn = null;
+    if (view === 'reader' || view === 'quiz') { show('library'); return; }
+  }
+  if (view === 'reader') {
+    closeSheet();
+    $('#bar-title').textContent = current.title;
+    renderText(); restorePosition();
+  } else if (view === 'vocab') renderVocab();
+}
 
 /* ================= lookups list ================= */
 let vocabSort = 'count';
@@ -946,7 +1346,7 @@ function cardFor(k) {
   const others = lookup(k).filter((e) => e !== main && e.s === main.s && (!trad || e.t === main.t) &&
     !e.d.split('/').every((d) => LOW_VALUE.test(d) || /^unofficial variant of |\(surname\)$/.test(d)));
   return {
-    k, t: main.t, s: main.s,
+    k, t: main.t, s: main.s, say: sayable(main),
     entries: [main, ...others].map((e) => ({ t: e.t === main.t ? '' : e.t, py: joinedPinyin(e.p), defs: e.d.split('/') })),
   };
 }
@@ -995,8 +1395,8 @@ function reviewWords() {
 // Looked-up words that appear in the open text, plus smaller words looked up inside its words.
 function storyWords() {
   const found = new Set();
-  for (const sents of parse(current.body)) for (const toks of sents) for (const t of toks) {
-    if (!t.w) continue;
+  for (const sents of parse(current.body, namesIn(current))) for (const toks of sents) for (const t of toks) {
+    if (!t.w || t.n) continue;
     const k = keyOf(pick(t.w), t.w);
     if (lookups[k]) found.add(k);
   }
@@ -1053,7 +1453,7 @@ function renderQuiz() {
   if (!quiz.queue.length) { renderQuizEnd(box); return; }
   const c = cardFor(quiz.queue[0]);
   let html = `<div class="q-count">${quiz.queue.length} left</div>` +
-    `<div class="q-front${Array.from(c.t).length > 5 ? ' long' : ''}"><div lang="zh-Hant">${esc(c.t)}</div><div lang="zh-Hans">${esc(c.s)}</div></div>`;
+    `<div class="q-front${quiz.shown ? ' shown' : ''}${Array.from(c.t).length > 5 ? ' long' : ''}"><div lang="zh-Hant">${esc(c.t)}</div><div lang="zh-Hans">${esc(c.s)}</div></div>`;
   if (quiz.shown) {
     html += '<div class="q-back">' + c.entries.map((e) => `<div class="entry"><div class="py">${e.t ? `<span class="ref" lang="zh-Hant">${esc(e.t)}</span> ` : ''}${esc(e.py)}</div>` +
       `<ol class="defs${e.defs.length === 1 ? ' one' : ''}">` + e.defs.map((d) => `<li>${fmtDef(d, settings.script)}</li>`).join('') + '</ol></div>').join('') + '</div>';
@@ -1073,6 +1473,12 @@ function renderQuizEnd(box) {
       `<span class="py">${esc(c.entries[0].py)}</span><span class="gl">${fmtDef(c.entries[0].defs[0], settings.script)}</span></li>`).join('') + '</ul>' : '') +
     `<div class="q-actions"><div><button data-end>${quiz.from === 'reader' ? 'Back to reading' : 'Done'}</button></div></div>`;
   window.scrollTo(0, 0);
+}
+
+function revealQuiz() {
+  quiz.shown = true;
+  if (settings.sound) say(cardFor(quiz.queue[0]).say);
+  renderQuiz();
 }
 
 function answerQuiz(grade) {
@@ -1095,7 +1501,8 @@ $('#v-quiz').addEventListener('click', (ev) => {
   const b = ev.target.closest('button');
   if (b && b.dataset.grade) answerQuiz(+b.dataset.grade);
   else if (b && 'end' in b.dataset) endQuiz();
-  else if (!quiz.shown && quiz.queue.length) { quiz.shown = true; renderQuiz(); }
+  else if (!quiz.shown && quiz.queue.length) revealQuiz();
+  else if (ev.target.closest('.q-front > div')) say(cardFor(quiz.queue[0]).say);
 });
 document.addEventListener('keydown', (ev) => {
   if (view !== 'quiz' || !quiz || ev.repeat || ev.metaKey || ev.ctrlKey || ev.altKey || !$('#settings').hidden) return;
@@ -1104,7 +1511,7 @@ document.addEventListener('keydown', (ev) => {
   if (!go && !/^[1-4]$/.test(ev.key)) return;
   ev.preventDefault();
   if (!quiz.queue.length) { if (go) endQuiz(); }
-  else if (!quiz.shown) { if (go) { quiz.shown = true; renderQuiz(); } }
+  else if (!quiz.shown) { if (go) revealQuiz(); }
   else answerQuiz(go ? 3 : +ev.key);
 });
 
@@ -1192,7 +1599,10 @@ addEventListener('scroll', () => {
   scrollSave = setTimeout(() => {
     if (view !== 'reader' || !current) return;   // left the text before the timer fired
     const max = document.documentElement.scrollHeight - innerHeight;
-    current.pos = max > 0 ? Math.min(1, scrollY / max) : 0;
+    const pos = max > 0 ? Math.min(1, scrollY / max) : 0;
+    if (Math.abs(pos - (current.pos || 0)) < 0.002) return;   // reopening a text is not reading on
+    current.pos = pos;
+    touch(current, 'pos');
     saveTexts();
   }, 300);
 }, { passive: true });
