@@ -43,6 +43,7 @@
   <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5.5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="18.5" cy="12" r="1"/></symbol>
   <symbol id="i-edit" viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/></symbol>
   <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 16V5M7 9.5l5-5 5 5M5 20h14"/></symbol>
+  <symbol id="i-sort" viewBox="0 0 24 24"><path d="M8 5v14M4.5 15.5L8 19l3.5-3.5M16 19V5M12.5 8.5L16 5l3.5 3.5"/></symbol>
   <symbol id="i-cards" viewBox="0 0 24 24"><rect x="3.5" y="7.5" width="12" height="13" rx="2"/><path d="M8 4.5h10.5a2 2 0 0 1 2 2V17"/></symbol>
 </svg>
 
@@ -55,10 +56,11 @@
   <div class="bar-r">
     <button id="btn-pinyin" class="icon glyph" aria-label="Pinyin" aria-pressed="true" hidden lang="zh-Hans">拼</button>
     <button id="btn-select" class="icon glyph" aria-label="Select sentences to translate" aria-pressed="false" hidden lang="zh-Hans">译</button>
-    <button id="btn-quiz" class="icon" aria-label="Quiz words from this text" hidden><svg><use href="#i-cards"/></svg></button>
     <button id="btn-folder" class="icon" aria-label="New folder"><svg><use href="#i-folder-plus"/></svg></button>
     <button id="btn-new" class="icon" aria-label="New text"><svg><use href="#i-plus"/></svg></button>
     <button id="btn-save" class="icon" aria-label="Save" hidden><svg><use href="#i-check"/></svg></button>
+    <span id="bar-sep" aria-hidden="true"></span>
+    <button id="btn-quiz" class="icon" aria-label="Quiz words from this text" hidden><svg><use href="#i-cards"/></svg></button>
     <button id="btn-vocab" class="icon" aria-label="Lookups"><svg><use href="#i-list"/></svg></button>
     <button id="btn-settings" class="icon" aria-label="Settings"><svg><use href="#i-gear"/></svg></button>
   </div>
@@ -76,13 +78,13 @@
   </section>
 
   <section id="v-vocab" class="view" hidden>
-    <div id="vocab-actions" hidden>
-      <button id="btn-review" class="text-btn"></button>
-      <button id="btn-anki" class="text-btn">Export to Anki</button>
-    </div>
-    <div id="vocab-sort" class="seg-text" role="group">
-      <button data-sort="count" class="on">Most looked up</button>
-      <button data-sort="recent">Recent</button>
+    <button id="btn-review" hidden></button>
+    <div id="vocab-view">
+      <div id="vocab-scope" class="seg-text" role="group" aria-label="Show" hidden>
+        <button data-scope="text" class="on">This reading</button>
+        <button data-scope="all">All</button>
+      </div>
+      <button id="vocab-sort"><span></span><svg aria-hidden="true"><use href="#i-sort"/></svg></button>
     </div>
     <ul id="vocab-list"></ul>
   </section>
@@ -142,6 +144,10 @@
     <input id="s-quiz" type="range" min="0" max="40" step="1" aria-label="Lookups before a quiz is offered">
   </div>
   <div class="row seg seg-words">
+    <button id="btn-anki">Export vocab list to Anki</button>
+  </div>
+  <div class="row seg seg-words">
+    <h2>Profile sync</h2>
     <button id="btn-export">Export</button>
     <button id="btn-import">Import</button>
     <input id="import-file" type="file" accept=".json,application/json" hidden>

@@ -385,28 +385,69 @@ const keyOf = (entry, surface) => (entry ? entry.s : surface);
 /* ================= audio ================= */
 // The device's own Mandarin voice. The voice has to be named: with only a language, a phone whose Siri or
 // Spoken Content is set to Cantonese may use that instead (and some iOS versions do even so).
-function mandarinVoice() {
+function mandarinVoices() {
   const score = (v) => {
     const lang = v.lang.replace(/_/g, '-');
     if (!/^(zh|cmn)\b/i.test(lang) || /HK|MO|yue/i.test(lang)) return 0;
     return (/CN|Hans/i.test(lang) || /^(zh|cmn)$/i.test(lang) ? 100 : 50) +
       (/eloquence/i.test(v.voiceURI) || /^(Eddy|Flo|Grandma|Grandpa|Reed|Rocko|Sandy|Shelley)\b/.test(v.name) ? 0 : 20) +   // robotic
-      (v.localService ? 10 : 0) + (/premium|enhanced/i.test(v.voiceURI + v.name) ? 5 : 0);
+      (v.localService ? 30 : 0) + (/premium|enhanced/i.test(v.voiceURI + v.name) ? 5 : 0);
   };
-  return speechSynthesis.getVoices().map((v) => [score(v), v]).filter(([n]) => n).sort((a, b) => b[0] - a[0]).map(([, v]) => v)[0];
+  return speechSynthesis.getVoices().map((v) => [score(v), v]).filter(([n]) => n).sort((a, b) => b[0] - a[0]).map(([, v]) => v);
 }
 if (window.speechSynthesis) speechSynthesis.getVoices();   // some browsers load the list only once asked
 
 let utterance = null;   // held so it isn't garbage-collected mid-word
+let sayTurn = 0;        // a newer tap makes every older one give up
+const SETTLE = 120;     // ms between stopping one word and starting the next; without a gap a Mac can drop the new one
+const NO_START = 4000;  // ms to wait for a voice to begin before trying another
+
+let hushed = -1e6;      // when speech was last stopped
+const hush = () => { speechSynthesis.cancel(); hushed = performance.now(); };
+
 function say(text) {
   if (!window.speechSynthesis || !text) return;
-  if (speechSynthesis.speaking || speechSynthesis.pending) speechSynthesis.cancel();
-  utterance = new SpeechSynthesisUtterance(text);
-  const voice = mandarinVoice();
-  if (voice) utterance.voice = voice;
-  utterance.lang = voice ? voice.lang : 'zh-CN';
-  utterance.rate = 0.9;
-  speechSynthesis.speak(utterance);
+  const turn = ++sayTurn;
+  const start = () => { if (turn === sayTurn) speakWith(text, turn); };
+  if (!speechSynthesis.getVoices().length) {   // still loading, and the default could be the wrong voice
+    let began = false;
+    const once = () => { if (!began) { began = true; start(); } };
+    speechSynthesis.addEventListener('voiceschanged', once, { once: true });
+    setTimeout(once, 1000);
+    return;
+  }
+  // straight away when nothing is playing, since a phone may only allow speech during the tap itself
+  if (speechSynthesis.speaking || speechSynthesis.pending) hush();
+  const wait = hushed + SETTLE - performance.now();
+  if (wait > 0) setTimeout(start, wait); else start();
+}
+
+// Two ways a voice fails without reporting it: it never starts, or it "finishes" at once having made no
+// sound. Either gets one more try, with the next voice if this one wouldn't start.
+function speakWith(text, turn, { volume = 1, which = 0, again = false } = {}) {
+  const voice = mandarinVoices()[which];
+  const u = utterance = new SpeechSynthesisUtterance(text);
+  if (voice) u.voice = voice;
+  u.lang = voice ? voice.lang : 'zh-CN';
+  u.rate = 0.9;
+  u.volume = volume;
+  const retry = (next) => {
+    if (again || !volume || turn !== sayTurn) return;
+    hush();
+    setTimeout(() => { if (turn === sayTurn) speakWith(text, turn, { which: next, again: true }); }, SETTLE);
+  };
+  let began = 0;
+  const timer = setTimeout(() => retry(which + 1), NO_START);
+  u.onstart = () => { clearTimeout(timer); began = performance.now(); };
+  u.onend = () => { clearTimeout(timer); if (began && performance.now() - began < 150) retry(which); };
+  u.onerror = (e) => { clearTimeout(timer); if (!/^(canceled|interrupted|not-allowed)$/.test(e.error)) retry(which + 1); };
+  speechSynthesis.speak(u);
+}
+
+// The first word of a session waits while the system loads the voice, so load it, silently, on opening a text.
+function warmVoice() {
+  if (!settings.sound || !window.speechSynthesis || speechSynthesis.speaking || !mandarinVoices().length) return;
+  speakWith('一', ++sayTurn, { volume: 0 });
 }
 
 // A voice can't know which reading of a lone character is meant (得 dé, de or děi), so it is given a common
@@ -514,6 +555,7 @@ function show(v) {
   $('#btn-pinyin').hidden = v !== 'reader';
   $('#btn-select').hidden = v !== 'reader';
   $('#btn-quiz').hidden = v !== 'reader';
+  $('#bar-sep').hidden = !(v === 'library' || v === 'reader' || v === 'compose');
   if (v !== 'quiz') quiz = null;
   updateQuizBar();
   const f = folders.find((x) => x.id === folderId);
@@ -672,6 +714,7 @@ function openText(id) {
   current = texts.find((t) => t.id === id);
   if (!current) return;
   current.opened = Date.now(); saveTexts();
+  warmVoice();
   sessionTapped = new Set();
   show('reader');
   renderText();
@@ -864,6 +907,13 @@ function saySheet() {
   say(name ? name.s : e ? sayable(e) : lv.s);
 }
 
+// shown when a word is opened from Lookups
+function reviewedLine(k) {
+  const c = cards[k];
+  if (!validCard(c)) return 'Not reviewed yet';
+  return `Last reviewed ${fmtDate(c.last)} · due ${c.due <= endOfToday() ? 'now' : fmtDate(c.due)}`;
+}
+
 function renderSheet(quiet) {
   const lv = tap.levels[tap.li];
   countLookup(lv.s);
@@ -899,6 +949,7 @@ function renderSheet(quiet) {
     return `<div class="entry"><div class="py">${esc(pinyin(e.p))}</div>` +
       `<ol class="defs${defs.length === 1 ? ' one' : ''}">` + defs.map((d) => `<li>${fmtDef(d, script)}</li>`).join('') + '</ol></div>';
   }).join('');
+  if (!tap.el && best) html += `<div class="reviewed">${reviewedLine(keyOf(best, lv.s))}</div>`;
   body.innerHTML = html;
 
   // step-down chips
@@ -1289,15 +1340,21 @@ function refreshAfterImport() {
 
 /* ================= lookups list ================= */
 let vocabSort = 'count';
+let vocabScope = 'text';   // from a reading: its own words ('text') or every lookup ('all')
+const vocabWords = () => (vocabReturn != null && current && vocabScope === 'text' ? storyWords() : Object.keys(lookups));
 function renderVocab() {
   const list = $('#vocab-list');
   list.innerHTML = '';
-  const keys = Object.keys(lookups).sort(vocabSort === 'count'
+  const keys = vocabWords().sort(vocabSort === 'count'
     ? (a, b) => (lookups[b].n - lookups[a].n) || (lookups[b].last - lookups[a].last)
     : (a, b) => lookups[b].last - lookups[a].last);
-  document.querySelectorAll('#vocab-sort button').forEach((b) => b.classList.toggle('on', b.dataset.sort === vocabSort));
-  renderVocabActions(keys.length);
-  if (!keys.length) { list.innerHTML = '<li class="vocab-empty" style="border:0">Words you tap while reading show up here.</li>'; return; }
+  $('#vocab-sort').hidden = keys.length < 2;
+  $('#vocab-sort span').textContent = vocabSort === 'count' ? 'Most looked up' : 'Recent';
+  $('#vocab-scope').hidden = vocabReturn == null;
+  document.querySelectorAll('#vocab-scope button').forEach((b) => b.classList.toggle('on', b.dataset.scope === vocabScope));
+  renderReviewBtn(keys.length);
+  if (!keys.length) { list.innerHTML = '<li class="vocab-empty" style="border:0">' +
+    (vocabReturn != null && vocabScope === 'text' ? 'Words you look up in this reading show up here.' : 'Words you tap while reading show up here.') + '</li>'; return; }
   const zhLang = settings.script === 't' ? 'zh-Hant' : 'zh-Hans';
   for (const k of keys) {
     const e = pick(k);
@@ -1318,10 +1375,13 @@ let vocabReturn = null;   // scroll position of the reader when Lookups was open
 $('#btn-vocab').addEventListener('click', () => {
   if (!dict.ready) return;
   vocabReturn = view === 'reader' && current ? scrollY : null;
+  vocabScope = 'text';
   if (vocabReturn == null) current = null;
   show('vocab'); renderVocab();
 });
-document.querySelectorAll('#vocab-sort button').forEach((b) => b.addEventListener('click', () => { vocabSort = b.dataset.sort; renderVocab(); }));
+$('#vocab-sort').addEventListener('click', () => { vocabSort = vocabSort === 'count' ? 'recent' : 'count'; renderVocab(); });
+
+document.querySelectorAll('#vocab-scope button').forEach((b) => b.addEventListener('click', () => { vocabScope = b.dataset.scope; renderVocab(); }));
 
 /* ================= flashcards ================= */
 /* ---------- card content ---------- */
@@ -1360,9 +1420,8 @@ if (window.FSRS) {
 }
 const validCard = (c) => !!c && ['s', 'd', 'due', 'last'].every((f) => Number.isFinite(c[f]));
 
-function rateCard(k, grade) {
-  if (!scheduler) return;
-  const now = new Date();
+// the card as it would be after this answer
+function nextCard(k, grade, now) {
   const c = cards[k];
   const card = scheduler.newCard({ now });
   if (validCard(c)) {
@@ -1371,10 +1430,19 @@ function rateCard(k, grade) {
       state: window.FSRS.State.Review, scheduleStatus: 'review', reps: c.r || 1, lapses: c.l || 0, scheduledDays: c.i || 0,
     });
   }
-  const n = scheduler.review({ card, grade, now }).card;
+  return scheduler.review({ card, grade, now }).card;
+}
+
+function rateCard(k, grade) {
+  if (!scheduler) return;
+  const now = new Date();
+  const n = nextCard(k, grade, now);
   cards[k] = { s: n.stability, d: n.difficulty, due: +n.dueAt, last: +now, r: n.reps, l: n.lapses, i: n.scheduledDays };
   saveCards();
 }
+
+const fmtDays = (d) => (d < 31 ? `${Math.round(d)}d` : d < 365 ? `${Math.round(d / 30.4)}mo` : `${+(d / 365).toFixed(1)}y`);
+const endOfToday = () => new Date().setHours(23, 59, 59, 999);
 
 /* ---------- which words to quiz ---------- */
 const NEW_PER_REVIEW = 20;
@@ -1384,12 +1452,13 @@ const shuffle = (a) => {
 };
 const dueTime = (k) => (cards[k] ? cards[k].due : 0);
 
-function reviewWords() {
-  const end = new Date().setHours(23, 59, 59, 999);
-  const all = Object.keys(lookups).filter((k) => pick(k));
+// words to review among the given lookups
+function reviewWords(words) {
+  const end = endOfToday();
+  const all = words.filter((k) => pick(k));
   const due = all.filter((k) => cards[k] && cards[k].due <= end).sort((a, b) => cards[a].due - cards[b].due);
   const fresh = all.filter((k) => !cards[k]).sort((a, b) => lookups[b].n - lookups[a].n || lookups[b].last - lookups[a].last);
-  return due.concat(fresh.slice(0, NEW_PER_REVIEW));
+  return { due, fresh: fresh.slice(0, NEW_PER_REVIEW) };
 }
 
 // Looked-up words that appear in the open text, plus smaller words looked up inside its words.
@@ -1429,14 +1498,14 @@ $('#btn-quiz').addEventListener('click', () => {
 });
 
 /* ---------- the quiz ---------- */
-let quiz = null;   // { queue, total, rated, missed, shown, from, y }
+let quiz = null;   // { queue, total, rated, missed, shown, from, y, undo: state before each answer }
 
 function startQuiz(words) {
   const queue = words.filter((k) => cardFor(k));
   if (!queue.length) return;
   const from = view, y = scrollY;
   show('quiz');
-  quiz = { queue, total: queue.length, rated: new Set(), missed: new Set(), shown: false, from, y };
+  quiz = { queue, total: queue.length, rated: new Set(), missed: new Set(), shown: false, from, y, undo: [] };
   renderQuiz();
 }
 
@@ -1447,22 +1516,30 @@ function endQuiz() {
   window.scrollTo(0, y);
 }
 
+const UNDO = () => (quiz.undo.length ? '<button data-undo>Undo</button>' : '');
+
 function renderQuiz() {
   const box = $('#v-quiz');
   if (document.activeElement) document.activeElement.blur();
   if (!quiz.queue.length) { renderQuizEnd(box); return; }
   const c = cardFor(quiz.queue[0]);
-  let html = `<div class="q-count">${quiz.queue.length} left</div>` +
+  let html = `<div class="q-count">${quiz.queue.length} left${UNDO()}</div>` +
     `<div class="q-front${quiz.shown ? ' shown' : ''}${Array.from(c.t).length > 5 ? ' long' : ''}"><div lang="zh-Hant">${esc(c.t)}</div><div lang="zh-Hans">${esc(c.s)}</div></div>`;
   if (quiz.shown) {
     html += '<div class="q-back">' + c.entries.map((e) => `<div class="entry"><div class="py">${e.t ? `<span class="ref" lang="zh-Hant">${esc(e.t)}</span> ` : ''}${esc(e.py)}</div>` +
       `<ol class="defs${e.defs.length === 1 ? ' one' : ''}">` + e.defs.map((d) => `<li>${fmtDef(d, settings.script)}</li>`).join('') + '</ol></div>').join('') + '</div>';
   }
   html += '<div class="q-actions"><div>' + (quiz.shown
-    ? ['Again', 'Hard', 'Good', 'Easy'].map((l, i) => `<button data-grade="${i + 1}">${l}</button>`).join('')
+    ? ['Again', 'Hard', 'Good', 'Easy'].map((l, i) => `<button data-grade="${i + 1}">${l}${intervalAfter(quiz.queue[0], i + 1)}</button>`).join('')
     : '<button data-show>Show answer</button>') + '</div></div>';
   box.innerHTML = html;
   window.scrollTo(0, 0);
+}
+
+// only a word's first answer in a quiz changes its schedule, so later tries show no interval
+function intervalAfter(k, grade) {
+  if (!scheduler || quiz.rated.has(k)) return '';
+  return `<small>${fmtDays(nextCard(k, grade, new Date()).scheduledDays)}</small>`;
 }
 
 function renderQuizEnd(box) {
@@ -1472,6 +1549,7 @@ function renderQuizEnd(box) {
       `<li><span class="zh" lang="${settings.script === 't' ? 'zh-Hant' : 'zh-Hans'}">${esc(settings.script === 't' ? c.t : c.s)}</span>` +
       `<span class="py">${esc(c.entries[0].py)}</span><span class="gl">${fmtDef(c.entries[0].defs[0], settings.script)}</span></li>`).join('') + '</ul>' : '') +
     `<div class="q-actions"><div><button data-end>${quiz.from === 'reader' ? 'Back to reading' : 'Done'}</button></div></div>`;
+  box.insertAdjacentHTML('afterbegin', `<div class="q-count">${UNDO()}</div>`);
   window.scrollTo(0, 0);
 }
 
@@ -1481,8 +1559,23 @@ function revealQuiz() {
   renderQuiz();
 }
 
+function undoAnswer() {
+  const u = quiz.undo.pop();
+  if (!u) return;
+  Object.assign(quiz, { queue: u.queue, rated: u.rated, missed: u.missed, shown: true });
+  if (u.card) cards[u.k] = u.card; else delete cards[u.k];
+  session = u.session;
+  saveCards(); saveSession();
+  renderQuiz();
+}
+
 function answerQuiz(grade) {
-  const k = quiz.queue.shift();
+  const k = quiz.queue[0];
+  quiz.undo.push({
+    k, queue: [...quiz.queue], rated: new Set(quiz.rated), missed: new Set(quiz.missed),
+    card: cards[k], session: session && { ...session, words: [...session.words] },
+  });
+  quiz.queue.shift();
   // later tries in the same quiz are practice; only the first says how well the word was remembered
   if (!quiz.rated.has(k)) { quiz.rated.add(k); rateCard(k, grade); }
   if (grade === 1) {
@@ -1500,6 +1593,7 @@ $('#v-quiz').addEventListener('click', (ev) => {
   if (!quiz) return;
   const b = ev.target.closest('button');
   if (b && b.dataset.grade) answerQuiz(+b.dataset.grade);
+  else if (b && 'undo' in b.dataset) undoAnswer();
   else if (b && 'end' in b.dataset) endQuiz();
   else if (!quiz.shown && quiz.queue.length) revealQuiz();
   else if (ev.target.closest('.q-front > div')) say(cardFor(quiz.queue[0]).say);
@@ -1507,6 +1601,7 @@ $('#v-quiz').addEventListener('click', (ev) => {
 document.addEventListener('keydown', (ev) => {
   if (view !== 'quiz' || !quiz || ev.repeat || ev.metaKey || ev.ctrlKey || ev.altKey || !$('#settings').hidden) return;
   if (ev.target.closest && ev.target.closest('button, input')) return;
+  if (ev.key === 'z') { undoAnswer(); return; }
   const go = ev.key === ' ' || ev.key === 'Enter';
   if (!go && !/^[1-4]$/.test(ev.key)) return;
   ev.preventDefault();
@@ -1515,15 +1610,19 @@ document.addEventListener('keydown', (ev) => {
   else answerQuiz(go ? 3 : +ev.key);
 });
 
-/* ---------- lookups page: review and Anki export ---------- */
-function renderVocabActions(count) {
-  $('#vocab-actions').hidden = !count;
+/* ---------- review button and Anki export ---------- */
+function renderReviewBtn(count) {
+  $('#btn-review').hidden = !count;
   if (!count) return;
-  const n = reviewWords().length;
-  $('#btn-review').disabled = !n;
-  $('#btn-review').textContent = n ? `Review ${n}` : 'Nothing to review';
+  const { due, fresh } = reviewWords(vocabWords());
+  $('#btn-review').disabled = !(due.length + fresh.length);
+  const parts = [due.length && `${due.length} due`, fresh.length && `${fresh.length} new`].filter(Boolean);
+  $('#btn-review').textContent = parts.length ? `Review · ${parts.join(' · ')}` : 'Nothing to review';
 }
-$('#btn-review').addEventListener('click', () => startQuiz(shuffle(reviewWords())));
+$('#btn-review').addEventListener('click', () => {
+  const { due, fresh } = reviewWords(vocabWords());
+  startQuiz(shuffle([...due, ...fresh]));
+});
 
 // plain-text definitions: "彈幕|弹幕[dan4 mu4]" → "彈幕|弹幕 (dànmù)"
 const ankiEsc = (s) => s.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
@@ -1545,7 +1644,10 @@ async function exportAnki(keys) {
   saveLookups();
 }
 $('#btn-anki').addEventListener('click', () => {
+  if (!dict.ready) return;
+  toggleSettings(false);
   const all = Object.keys(lookups).filter((k) => cardFor(k)).sort((a, b) => lookups[a].first - lookups[b].first);
+  if (!all.length) { toast('No lookups to export yet'); return; }
   const fresh = all.filter((k) => !lookups[k].a);
   const box = $('#mover');
   box.innerHTML = '';
